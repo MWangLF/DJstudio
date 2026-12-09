@@ -4,7 +4,7 @@ DJstudio 是面向 FF14 国服 Dalamud API 15 的本地音频插件。用 `/djst
 
 ## 安装与使用
 
-0. 在 Dalamud 的「插件仓库」中添加 `https://raw.githubusercontent.com/MWangLF/Blackest-Night/main/repo.json`，然后在插件列表中安装 DJstudio。该公共仓库同时提供 XcpCam，不包含 SlappyGrabby。
+0. 在 Dalamud 的「插件仓库」中添加 `https://raw.githubusercontent.com/MWangLF/Blackest-Night/main/repo.json`，然后在插件列表中安装 DJstudio。该清单同时提供 XcpCam（来自 XcpCam 仓库），不包含 SlappyGrabby；DJstudio 的源码与发布包位于本仓库。
 1. 编译后，在 Dalamud 开发者插件设置中添加 `src/DJstudio/bin/x64/Release/DJstudio.dll`，让同目录的清单和依赖随 DLL 加载。`src/DJstudio/bin/x64/Release/DJstudio/latest.zip` 是打包产物。
 2. 无需安装 FFmpeg：解码与编码已全部内置在插件中。支持 MP3、OGG Vorbis、WAV、AIFF，以及系统编解码可用的 FLAC / M4A / AAC / WMA；输出为 48 kHz Vorbis 或模板原生 MS ADPCM，首次使用即可直接转换。
 3. 在「本地曲库」导入文件或扫描文件夹。选择曲目后可以立即播放、加入队列，或跳到动作替换。队列按自然结束推进，停止后可以手动从队首恢复。
