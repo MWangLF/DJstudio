@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\src\DJstudio.Core\DJstudio.Core.csproj" />
+    <ProjectReference Include="..\Core\DJstudio.Core.csproj" />
   </ItemGroup>
 </Project>

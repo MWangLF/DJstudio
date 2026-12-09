@@ -1,13 +1,15 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.1.0</Version>
+    <Version>0.0.1</Version>
     <Use_Dalamud_FFXIVClientStructs>true</Use_Dalamud_FFXIVClientStructs>
     <Use_Dalamud_Newtonsoft_Json>false</Use_Dalamud_Newtonsoft_Json>
     <Use_Dalamud_Serilog>false</Use_Dalamud_Serilog>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\DJstudio.Core\DJstudio.Core.csproj" />
+    <Compile Remove="Core\**" />
+    <Compile Remove="Tests\**" />
+    <ProjectReference Include="Core\DJstudio.Core.csproj" />
     <PackageReference Include="NAudio.WinMM" Version="2.2.1" />
     <None Include="THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
