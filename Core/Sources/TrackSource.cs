@@ -3,7 +3,11 @@ using System.Text;
 
 namespace DJstudio.Core.Sources;
 
-public sealed record OnlineSong(string Platform, int Bitrate, string LyricId, string? DirectUrl = null);
+public sealed record OnlineSong(string Platform, int Bitrate, string LyricId, string? DirectUrl = null)
+{
+    public string? PicId { get; init; }
+    internal string? CoverUrl { get; init; }
+}
 
 public sealed record Track(string SourceId, string Id, string Title, string Detail, OnlineSong? Online = null)
 {
@@ -11,7 +15,8 @@ public sealed record Track(string SourceId, string Id, string Title, string Deta
     public string LyricKey => Online == null ? Id : "online:" + Convert.ToHexString(
         SHA256.HashData(Encoding.UTF8.GetBytes($"{SourceId}\0{Online.Platform}\0{Id}")));
 
-    public Track ForStorage() => Online?.DirectUrl == null ? this : this with { Online = Online with { DirectUrl = null } };
+    public Track ForStorage() => Online is null or { DirectUrl: null, CoverUrl: null } ? this
+        : this with { Online = Online with { DirectUrl = null, CoverUrl = null } };
 }
 
 public interface ITrackSource
@@ -58,6 +63,24 @@ public sealed class TrackSources(IEnumerable<ITrackSource> providers)
             return await Cache.UseAsync(provider, track, decode, token).ConfigureAwait(false);
         await using var input = await source.OpenAudioAsync(track, token).ConfigureAwait(false);
         return await decode(input).ConfigureAwait(false);
+    }
+
+    public async Task<byte[]?> GetOnlineCoverAsync(Track track, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            if (track.Online == null || Resolve(track) is not OnlineProvider provider) return null;
+            // Embedded artwork uses synchronous seeks. Keep it off the caller's UI thread.
+            var image = await Task.Run(() => Cache.CoverAsync(provider, track, token), token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return image;
+        }
+        catch (Exception)
+        {
+            token.ThrowIfCancellationRequested();
+            return null; // Optional artwork must never interrupt playback.
+        }
     }
 
     public Task<string?> GetLyricsAsync(Track track, CancellationToken cancellationToken)

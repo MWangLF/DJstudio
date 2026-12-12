@@ -4,6 +4,8 @@ using DJstudio.Core.Sources;
 public static class MusicHttpTests
 {
     private static readonly Uri Source = new("https://source.example/track.mp3?key=never-log-this");
+    internal static readonly byte[] Cover = Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
 
     public static async Task Check()
     {
@@ -53,7 +55,7 @@ public static class MusicHttpTests
         using (var http = new MusicHttp(new Fake(_ => { cancellation.Cancel(); throw new OperationCanceledException(Source.ToString()); })))
             await Cancelled(http, cancellation.Token);
 
-        foreach (var status in new[] { 429, 503 })
+        foreach (var status in new[] { 429, 503, 521, 522, 523, 524 })
         {
             using var http = new MusicHttp(new Fake(_ => new HttpResponseMessage((HttpStatusCode)status)
             {
@@ -68,6 +70,7 @@ public static class MusicHttpTests
             var api = new Uri("https://music-api.gdstudio.xyz/api.php?types=search");
             for (var i = 0; i < 5; i++) await http.GetTextAsync(api, default);
             await Reject(() => http.GetTextAsync(api, default), "等待", "秒");
+            await Reject(() => http.GetCoverAsync(new Uri(api, "?types=pic"), default), "等待", "秒");
             for (var i = 0; i < 12; i++) await http.GetTextAsync(Source, default);
             Require(calls == 17, "GD limit must not throttle CDN");
         }
@@ -88,6 +91,24 @@ public static class MusicHttpTests
             Content = new ByteArrayContent([]) { Headers = { ContentLength = 128 * 1024 * 1024 + 1 } },
         })))
             await Reject(() => http.OpenAudioAsync(Source, default), "128 MiB");
+
+        const int coverLimit = 4 * 1024 * 1024;
+        using (var http = new MusicHttp(new Fake(_ => Bytes(Cover))))
+            Require((await http.GetCoverAsync(Source, default)).AsSpan().SequenceEqual(Cover), "image by bytes, not suffix");
+        using (var http = new MusicHttp(new Fake(_ => Bytes(Cover[..^12]))))
+            Require(await http.GetCoverAsync(Source, default) == null, "truncated cover rejected");
+        using (var http = new MusicHttp(new Fake(_ => Redirect("http://192.168.0.1/art"))))
+            await Reject(() => http.GetCoverAsync(Source, default), "内网");
+        using (var http = new MusicHttp(new Fake(_ => new HttpResponseMessage
+        {
+            Content = new ByteArrayContent([]) { Headers = { ContentLength = coverLimit + 1 } },
+        })))
+            await Reject(() => http.GetCoverAsync(Source, default), "4 MiB");
+        using (var http = new MusicHttp(new Fake(_ => new HttpResponseMessage
+        {
+            Content = new StreamContent(new MemoryStream(new byte[coverLimit + 1])) { Headers = { ContentLength = null } },
+        })))
+            await Reject(() => http.GetCoverAsync(Source, default), "4 MiB");
 
         var wave = Convert.FromHexString("524946462600000057415645666D74201000000001000100401F0000803E00000200100064617461020000000000");
         using (var http = new MusicHttp(new Fake(_ => Bytes(wave))))

@@ -6,12 +6,14 @@ namespace DJstudio.Core.Sources;
 public sealed record OnlineSource
 {
     public const string BuiltInId = "gd";
-    public static OnlineSource BuiltIn => new() { Id = BuiltInId, Name = "GD音乐台" };
+    public const string GdInternationalSite = "https://music.gdstudio.xyz/";
+    public const string GdDeveloperApi = "https://music-api.gdstudio.xyz/api.php";
+    public static OnlineSource BuiltIn => new() { Id = BuiltInId, Name = "GD音乐台（国际版）", Endpoint = GdInternationalSite };
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "";
     public bool Enabled { get; set; } = true;
     public bool GdCompatible { get; set; } = true;
-    public string Endpoint { get; set; } = "https://music-api.gdstudio.xyz/api.php";
+    public string Endpoint { get; set; } = GdDeveloperApi;
     public string Platform { get; set; } = "netease";
     public string SearchUrl { get; set; } = "";
     public string AudioUrl { get; set; } = "";
@@ -25,6 +27,8 @@ public sealed record OnlineSource
     public string AudioPath { get; set; } = "url";
     public string LyricIdPath { get; set; } = "lyric_id";
     public string LyricsPath { get; set; } = "lyric";
+    public string CoverPath { get; set; } = "";
+    internal string? PictureUrl { get; private init; }
 
     public void Validate()
     {
@@ -75,17 +79,26 @@ public sealed record OnlineSource
         MusicHttp.Validate(uri);
     }
 
+    // The international site's own /api.php is for its web player. Plugins use the
+    // developer API linked by the site. Don't rewrite third-party hosts, paths or queries.
+    internal string ApiEndpoint => GdCompatible && Uri.TryCreate(Endpoint, UriKind.Absolute, out var uri) &&
+        uri.Scheme == "https" && uri.IsDefaultPort && uri.IdnHost == "music.gdstudio.xyz" &&
+        uri.UserInfo.Length == 0 && uri.PathAndQuery is "/" or "/api.php" && uri.Fragment.Length == 0
+        ? GdDeveloperApi : Endpoint;
+
     internal OnlineSource Expanded()
     {
         if (!GdCompatible)
             return this;
-        var prefix = Endpoint + (Endpoint.Contains('?') ? "&" : "?") + "types=";
+        var endpoint = ApiEndpoint;
+        var prefix = endpoint + (endpoint.Contains('?') ? "&" : "?") + "types=";
         return new OnlineSource
         {
-            Id = Id, Name = Name, Platform = Platform, Endpoint = Endpoint,
+            Id = Id, Name = Name, Platform = Platform, Endpoint = endpoint,
             SearchUrl = prefix + "search&source={source}&name={query}&count={count}&pages={page}",
             AudioUrl = prefix + "url&source={source}&id={id}&br={br}",
             LyricsUrl = prefix + "lyric&source={source}&id={lyricId}",
+            PictureUrl = prefix + "pic&source={source}&id={picId}&size=500",
         };
     }
 }

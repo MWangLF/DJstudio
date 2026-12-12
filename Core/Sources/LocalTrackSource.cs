@@ -9,7 +9,7 @@ public sealed class LocalTrackSource : ITrackSource
     };
 
     private readonly object sync = new();
-    private readonly Dictionary<string, Track> tracks = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, Track> tracks = new(StringComparer.OrdinalIgnoreCase);
 
     public string Id => "local";
 
@@ -63,6 +63,42 @@ public sealed class LocalTrackSource : ITrackSource
         }
     }
 
+    // Rebuild off-thread and swap once so playback never observes a half-loaded catalog.
+    public int Reload(string[] files, string[] folders, string storage, CancellationToken token)
+    {
+        var next = new LocalTrackSource();
+        var failed = 0;
+        foreach (var path in files)
+        {
+            token.ThrowIfCancellationRequested();
+            try { next.ImportFile(path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException) { failed++; }
+        }
+        foreach (var folder in folders)
+        {
+            token.ThrowIfCancellationRequested();
+            try { next.ImportFolder(folder, token); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { failed++; }
+        }
+        if (!string.IsNullOrWhiteSpace(storage))
+        {
+            foreach (var gd in new[] { true, false })
+            {
+                var directory = MusicStorage.DownloadDirectory(storage, gd);
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    MusicStorage.EnsureDirectory(storage, gd);
+                    next.ImportFolder(directory, token);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException) { failed++; }
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        lock (sync) tracks = next.tracks;
+        return failed;
+    }
+
     public ValueTask<IReadOnlyList<Track>> SearchAsync(string query, CancellationToken cancellationToken)
     {
         Track[] snapshot;
@@ -90,6 +126,6 @@ public sealed class LocalTrackSource : ITrackSource
             FileShare.Read, bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan));
     }
 
-    private Track CreateTrack(string path) => new(Id, path, Path.GetFileNameWithoutExtension(path), Path.GetDirectoryName(path) ?? "");
+    private Track CreateTrack(string path) => new(Id, path, MusicDownload.DisplayTitle(Path.GetFileNameWithoutExtension(path)), Path.GetDirectoryName(path) ?? "");
     private static bool IsAudio(string path) => Extensions.Contains(Path.GetExtension(path));
 }

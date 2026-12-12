@@ -17,6 +17,7 @@ public interface IPlaybackSession : IDisposable
 {
     Task Completion { get; }
     double? PositionSeconds { get; }
+    double? DurationSeconds => null;
     void SetPaused(bool paused);
 }
 
@@ -53,13 +54,13 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
     private string? error;
     private string? status;
 
-    public (Track Track, double? Seconds)? LocalPosition()
+    public (Track Track, double? Seconds, double? Duration)? LocalPosition()
     {
         lock (sync)
         {
             if (current is not { Mode: PlaybackMode.Local, Session: { } session } || session.Completion.IsCompleted)
                 return null;
-            return (current.Track, session.PositionSeconds);
+            return (current.Track, session.PositionSeconds, session.DurationSeconds);
         }
     }
 

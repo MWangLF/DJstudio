@@ -64,8 +64,10 @@ public sealed class Plugin : IDalamudPlugin
         browse = new PenumbraBrowse(pluginInterface, framework, OpenPenumbraMod);
         window = new StudioWindow(config, () => pluginInterface.SavePluginConfig(config), local, sources, musicHttp, playback,
             actions, replacement, publisher, anchoredAction, music, titles, log,
-            new EmotePicker(new EmoteCatalog(data), textures, lifetime.Token), new ModPathPicker(browse, lifetime.Token), lifetime.Token);
+            new EmotePicker(new EmoteCatalog(data), textures, lifetime.Token), new ModPathPicker(browse, lifetime.Token),
+            new AlbumCover(sources, textures, lifetime.Token), lifetime.Token);
         windows.AddWindow(window);
+        windows.AddWindow(window.Mini);
 
         commands.AddHandler(Command, new CommandInfo((_, _) => Open()) { HelpMessage = "打开 DJstudio。" });
         framework.Update += music.Update;

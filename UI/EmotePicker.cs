@@ -59,18 +59,22 @@ internal sealed class EmotePicker(EmoteCatalog catalog, ITextureProvider texture
                 if (!entry.Matches(search))
                     continue;
                 count++;
-                var height = ImGui.GetTextLineHeightWithSpacing() + 6;
+                var height = ImGui.GetFrameHeight();
                 var cursor = ImGui.GetCursorScreenPos();
-                var draw = ImGui.IsRectVisible(new Vector2(1, height));
+                var width = ImGui.GetContentRegionAvail().X;
                 ImGui.PushID(unchecked((int)entry.Id));
-                ImGui.Indent(height + 4);
-                if (ImGui.Selectable($"{entry.Name.Replace("##", "＃＃")}    {entry.Command}    #{entry.Id}###Emote", false,
-                    ImGuiSelectableFlags.None, new Vector2(0, height)))
+                if (ImGui.Selectable("##Emote", false, ImGuiSelectableFlags.None, new Vector2(0, height)))
                     selected = entry;
-                ImGui.Unindent(height + 4);
-                if (draw && entry.Icon != 0 && textures.TryGetFromGameIcon(new GameIconLookup(entry.Icon), out var icon) &&
-                    icon.TryGetWrap(out var texture, out _))
-                    ImGui.GetWindowDrawList().AddImage(texture.Handle, cursor, cursor + new Vector2(height));
+                if (ImGui.IsItemVisible())
+                {
+                    var offset = height + 6 * StudioStyle.G;
+                    var text = $"{entry.Name}    {entry.Command}    #{entry.Id}";
+                    StudioStyle.Label(cursor + new Vector2(offset, height / 2), width - offset, text, StudioStyle.Ink);
+                    if (entry.Icon != 0 && textures.TryGetFromGameIcon(new GameIconLookup(entry.Icon), out var icon) &&
+                        icon.TryGetWrap(out var texture, out _))
+                        ImGui.GetWindowDrawList().AddImage(texture.Handle, cursor, cursor + new Vector2(height));
+                    if (ImGui.IsItemHovered() && ImGui.CalcTextSize(text).X > width - offset) StudioStyle.Hint(text);
+                }
                 ImGui.PopID();
             }
             if (count == 0 && entries is not null)

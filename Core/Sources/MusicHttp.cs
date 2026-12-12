@@ -7,28 +7,50 @@ namespace DJstudio.Core.Sources;
 
 public sealed class MusicHttp : IDisposable
 {
+    private enum Resource { Text, Audio, Cover }
     private const int TextLimit = 2 * 1024 * 1024;
+    internal const int CoverLimit = 4 * 1024 * 1024;
     internal const int AudioLimit = 128 * 1024 * 1024;
     private static readonly Queue<long> SharedGdRequests = new();
     private readonly Queue<long> gdRequests;
     private readonly HttpClient client;
+    private readonly HttpClient? directClient;
     private readonly bool production;
+    private volatile bool directNeteaseFallback;
+
+    public bool DirectNeteaseFallback
+    {
+        get => directNeteaseFallback;
+        set => directNeteaseFallback = value;
+    }
 
     public MusicHttp(HttpMessageHandler? handler = null)
     {
         production = handler is null;
         gdRequests = production ? SharedGdRequests : new();
-        client = new HttpClient(handler ?? new SocketsHttpHandler
+        client = CreateClient(handler, true);
+        if (production) directClient = CreateClient(null, false);
+    }
+
+    private static HttpClient CreateClient(HttpMessageHandler? handler, bool useProxy)
+    {
+        var result = new HttpClient(handler ?? new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
+            UseProxy = useProxy,
             UseCookies = false,
             AutomaticDecompression = DecompressionMethods.All,
             ConnectTimeout = TimeSpan.FromSeconds(10),
         }) { Timeout = Timeout.InfiniteTimeSpan };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd($"DJstudio/{typeof(MusicHttp).Assembly.GetName().Version}");
+        result.DefaultRequestHeaders.UserAgent.ParseAdd($"DJstudio/{typeof(MusicHttp).Assembly.GetName().Version}");
+        return result;
     }
 
-    public void Dispose() => client.Dispose();
+    public void Dispose()
+    {
+        client.Dispose();
+        directClient?.Dispose();
+    }
 
     public static void Validate(Uri uri)
     {
@@ -58,9 +80,9 @@ public sealed class MusicHttp : IDisposable
             !Reserved.Any(network => network.Contains(address));
     }
 
-    public async Task<string> GetTextAsync(Uri uri, CancellationToken token)
+    public async Task<string> GetTextAsync(Uri uri, CancellationToken token, bool neteaseFallback = false)
     {
-        using var data = await DownloadAsync(uri, false, token).ConfigureAwait(false);
+        using var data = await DownloadAsync(uri, Resource.Text, token, neteaseFallback).ConfigureAwait(false);
         var text = Encoding.UTF8.GetString(data.GetBuffer(), 0, (int)data.Length).TrimStart('\uFEFF');
         if (string.IsNullOrWhiteSpace(text) || text.AsSpan().TrimStart().StartsWith("<html", StringComparison.OrdinalIgnoreCase) ||
             text.AsSpan().TrimStart().StartsWith("<!doctype html", StringComparison.OrdinalIgnoreCase))
@@ -68,15 +90,22 @@ public sealed class MusicHttp : IDisposable
         return text;
     }
 
-    public async Task<Stream> OpenAudioAsync(Uri uri, CancellationToken token)
-        => await PrepareAudioAsync(await DownloadAsync(uri, true, token).ConfigureAwait(false), token).ConfigureAwait(false);
+    public async Task<byte[]?> GetCoverAsync(Uri uri, CancellationToken token, bool neteaseFallback = false)
+    {
+        using var data = await DownloadAsync(uri, Resource.Cover, token, neteaseFallback).ConfigureAwait(false);
+        var bytes = data.ToArray();
+        return CoverArt.IsSupported(bytes) ? bytes : null;
+    }
+
+    public async Task<Stream> OpenAudioAsync(Uri uri, CancellationToken token, bool neteaseFallback = false)
+        => await PrepareAudioAsync(await DownloadAsync(uri, Resource.Audio, token, neteaseFallback).ConfigureAwait(false), token).ConfigureAwait(false);
 
     internal static async Task<Stream> PrepareAudioAsync(MemoryStream data, CancellationToken token)
     {
         var bytes = data.GetBuffer().AsMemory(0, (int)data.Length);
         var extension = DetectAudio(bytes.Span);
         token.ThrowIfCancellationRequested();
-        if (extension is null) return data;
+        if (extension is ".wav" or ".aiff" or ".ogg" or ".mp3") return data;
 
         using (data)
         {
@@ -96,8 +125,9 @@ public sealed class MusicHttp : IDisposable
         }
     }
 
-    private async Task<MemoryStream> DownloadAsync(Uri uri, bool audio, CancellationToken token)
+    private async Task<MemoryStream> DownloadAsync(Uri uri, Resource resource, CancellationToken token, bool neteaseFallback)
     {
+        var audio = resource == Resource.Audio;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(audio ? 120 : 20));
         var ct = timeout.Token;
@@ -123,7 +153,11 @@ public sealed class MusicHttp : IDisposable
                 if ((!audio || uri.AbsolutePath.Equals("/api.php", StringComparison.OrdinalIgnoreCase)) &&
                     uri.IdnHost.TrimEnd('.').Equals("music-api.gdstudio.xyz", StringComparison.OrdinalIgnoreCase))
                     CheckGdLimit();
-                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                // Recheck each redirect. A third-party destination must not inherit the proxy exception.
+                var direct = neteaseFallback && DirectNeteaseFallback && uri.Scheme == "https" && uri.IsDefaultPort &&
+                    (uri.IdnHost == "music.163.com" || uri.IdnHost.EndsWith(".music.126.net", StringComparison.OrdinalIgnoreCase));
+                var transport = direct ? directClient ?? client : client;
+                using var response = await transport.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308)
                 {
                     if (hop >= 5) throw new MusicError("音源重定向次数过多。");
@@ -134,9 +168,9 @@ public sealed class MusicHttp : IDisposable
                 }
                 if (!response.IsSuccessStatusCode) throw ResponseError(response);
                 var type = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
-                if (audio && (type is "text/html" or "application/xhtml+xml" || type?.Contains("json") == true))
+                if (resource != Resource.Text && (type is "text/html" or "application/xhtml+xml" || type?.Contains("json") == true))
                     throw new MusicError("音源返回了网页或错误信息，无法读取所需内容。");
-                return await ReadLimitedAsync(response.Content, audio, ct).ConfigureAwait(false);
+                return await ReadLimitedAsync(response.Content, resource, ct).ConfigureAwait(false);
             }
         }
         catch (MusicError) { throw; }
@@ -177,19 +211,25 @@ public sealed class MusicHttp : IDisposable
             404 or 410 => "未找到歌曲或链接已失效",
             429 => "请求过于频繁",
             503 => "音源服务暂时不可用",
+            521 => "音源服务器拒绝了网关连接",
+            522 or 523 or 524 => "网关暂时无法连接音源服务器",
             _ => "音源请求失败",
         };
         var retry = response.Headers.RetryAfter;
         var delay = retry?.Delta ?? retry?.Date - DateTimeOffset.UtcNow;
         var hint = delay > TimeSpan.Zero ? $"请等待 {Math.Ceiling(delay.Value.TotalSeconds)} 秒后重试" : "请稍后重试";
-        return new MusicError($"{reason}（HTTP {code}），{hint}。");
+        return new MusicError($"{reason}（HTTP {code}），{hint}。", code, delay);
     }
 
-    private static async Task<MemoryStream> ReadLimitedAsync(HttpContent content, bool audio, CancellationToken token)
+    private static async Task<MemoryStream> ReadLimitedAsync(HttpContent content, Resource resource, CancellationToken token)
     {
-        var limit = audio ? AudioLimit : TextLimit;
+        var (limit, error) = resource switch
+        {
+            Resource.Audio => (AudioLimit, "音频超过 128 MiB 上限。"),
+            Resource.Cover => (CoverLimit, "封面超过 4 MiB 上限。"),
+            _ => (TextLimit, "音源文本超过 2 MiB 上限。"),
+        };
         var length = content.Headers.ContentLength;
-        var error = audio ? "音频超过 128 MiB 上限。" : "音源文本超过 2 MiB 上限。";
         if (length > limit) throw new MusicError(error);
         using var input = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
         var data = new MemoryStream((int)(length ?? 0));
@@ -207,15 +247,22 @@ public sealed class MusicHttp : IDisposable
         return data;
     }
 
-    // A null extension selects the existing in-memory decoder. Never trust a URL suffix or MIME alone.
-    private static string? DetectAudio(ReadOnlySpan<byte> bytes)
+    // Only PrepareAudioAsync assigns a TemporaryAudio suffix, after inspecting the bytes.
+    internal static string AudioExtension(Stream audio) => audio switch
+    {
+        TemporaryAudio file => Path.GetExtension(file.Name),
+        MemoryStream data when data.TryGetBuffer(out var bytes) => DetectAudio(bytes.AsSpan()),
+        _ => throw new MusicError("无法识别音频格式。"),
+    };
+
+    private static string DetectAudio(ReadOnlySpan<byte> bytes)
     {
         if (bytes.Length >= 44 && bytes.StartsWith("RIFF"u8) && bytes[8..].StartsWith("WAVE"u8) &&
-            bytes[12..].IndexOf("fmt "u8) >= 0 && bytes[12..^5].IndexOf("data"u8) >= 0) return null;
+            bytes[12..].IndexOf("fmt "u8) >= 0 && bytes[12..^5].IndexOf("data"u8) >= 0) return ".wav";
         if (bytes.Length >= 54 && bytes.StartsWith("FORM"u8) && (bytes[8..].StartsWith("AIFF"u8) || bytes[8..].StartsWith("AIFC"u8)) &&
-            bytes[12..].IndexOf("COMM"u8) >= 0 && bytes[12..].IndexOf("SSND"u8) >= 0) return null;
+            bytes[12..].IndexOf("COMM"u8) >= 0 && bytes[12..].IndexOf("SSND"u8) >= 0) return ".aiff";
         if (bytes.Length >= 58 && bytes.StartsWith("OggS\0"u8) && bytes[26] > 0 && bytes.Length >= 27 + bytes[26] + 30 &&
-            bytes[(27 + bytes[26])..].StartsWith("\x01vorbis"u8)) return null;
+            bytes[(27 + bytes[26])..].StartsWith("\x01vorbis"u8)) return ".ogg";
         if (bytes.Length > 48 && bytes.StartsWith("fLaC"u8) && (BinaryPrimitives.ReadUInt32BigEndian(bytes[4..]) & 0x7fffffff) == 34 &&
             BinaryPrimitives.ReadUInt16BigEndian(bytes[8..]) >= 16 && (BinaryPrimitives.ReadUInt32BigEndian(bytes[18..]) >> 12) != 0)
             return ".flac";
@@ -241,7 +288,7 @@ public sealed class MusicHttp : IDisposable
                 : [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
             var rate = rates[(bytes[2] >> 2) & 3] >> (version == 3 ? 0 : version == 2 ? 1 : 2);
             var size = (version == 3 ? 144000 : 72000) * bitrates[bytes[2] >> 4] / rate + ((bytes[2] >> 1) & 1);
-            if (bytes.Length >= size) return null;
+            if (bytes.Length >= size) return ".mp3";
         }
         throw new MusicError("返回内容不是有效音频，或音频格式不受支持。");
     }
@@ -256,5 +303,10 @@ public sealed class MusicHttp : IDisposable
         }
     }
 
-    private sealed class MusicError(string message) : InvalidOperationException(message);
+    internal sealed class MusicError(string message, int? statusCode = null, TimeSpan? retryAfter = null)
+        : InvalidOperationException(message)
+    {
+        public int? StatusCode { get; } = statusCode;
+        public TimeSpan? RetryAfter { get; } = retryAfter;
+    }
 }

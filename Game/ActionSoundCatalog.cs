@@ -23,6 +23,15 @@ internal sealed class ActionSoundCatalog(IDataManager data)
     private const int MaxPathLength = 260;
     private const int MaxCandidates = 256;
 
+    public string DisplayName(int id, bool emote)
+    {
+        if (id <= 0) return "未绑定动作";
+        var name = emote
+            ? data.GetExcelSheet<Emote>().GetRowOrDefault((uint)id)?.Name.ExtractText()
+            : data.GetExcelSheet<ActionRow>().GetRowOrDefault((uint)id)?.Name.ExtractText();
+        return string.IsNullOrWhiteSpace(name) ? $"{(emote ? "表情" : "动作")} #{id}" : $"{name}  #{id}";
+    }
+
     /// <summary>
     /// Finds sound references for an Action or Emote sheet row. ResourcePath is the TMB, PAP,
     /// or AVFX containing the sound reference. SoundIndex is the SCD sound index, if present.

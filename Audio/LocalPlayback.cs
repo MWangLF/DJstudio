@@ -43,6 +43,7 @@ internal sealed class LocalPlayback(TrackSources sources, string temporaryDirect
         private readonly TaskCompletionSource completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task Completion => completion.Task;
+        public double? DurationSeconds => wave.TotalTime.TotalSeconds;
         public double? PositionSeconds => output.GetPosition() / (double)wave.WaveFormat.AverageBytesPerSecond;
 
         public Session(string path)

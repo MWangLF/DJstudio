@@ -5,9 +5,9 @@ using DJstudio.Core.Mods;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
 
-if (args is ["--gd-live"])
+if (args is ["--gd-live" or "--gd-live-direct"])
 {
-    await OnlineSourceTests.Live();
+    await OnlineSourceTests.Live(args[0] == "--gd-live-direct");
     return 0;
 }
 
@@ -23,9 +23,14 @@ try
     await CheckAudio(args[0], args[1], temp.FullName);
     if (args.Length == 3)
         await CheckAdpcm(args[0], args[1], temp.FullName, args[2]);
+    CoverArtTests.Run();
     await MusicHttpTests.Check();
     await OnlineSourceTests.Check(temp.FullName);
+    await NeteaseFallbackTests.Check();
     await MusicCacheTests.Check(temp.FullName);
+    LibraryFolderTests.Check(temp.FullName);
+    await MusicDownloadTests.Check(temp.FullName);
+    await NeteaseCollectionTests.Check();
     await LyricsTests.Check(temp.FullName);
     await CheckQueue();
     await CheckAnchoredQueue();
@@ -285,7 +290,7 @@ static async Task CheckQueue()
     await WaitFor(() => player.Snapshot().State == PlaybackState.Playing);
     sessions["A"].PositionSeconds = 12.25;
     player.TogglePause();
-    Require(player.LocalPosition() is { Track.Id: "A", Seconds: 12.25 }, "paused local song position");
+    Require(player.LocalPosition() is { Track.Id: "A", Seconds: 12.25, Duration: 180 }, "paused local song position and duration");
     Require(player.Snapshot().State == PlaybackState.Paused && sessions["A"].Paused, "pause");
     player.TogglePause();
     sessions["A"].Finish();
@@ -649,6 +654,7 @@ sealed class TestSession : IPlaybackSession
     private int disposed;
     public Task Completion => completion.Task;
     public double? PositionSeconds { get; set; } = 0;
+    public double? DurationSeconds => 180;
     public bool Paused { get; private set; }
     public bool Disposed => Volatile.Read(ref disposed) != 0;
     public void SetPaused(bool paused) => Paused = paused;

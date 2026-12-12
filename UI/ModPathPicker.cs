@@ -61,8 +61,7 @@ internal sealed class ModPathPicker(PenumbraBrowse browse, CancellationToken lif
                     ImGui.PushID(mod.Directory);
                     if (ImGui.Selectable($"{Label(mod.Name)}###Mod", mod == selected))
                         SelectMod(mod);
-                    if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip(mod.Directory);
+                    StudioStyle.Hint(mod.Directory);
                     ImGui.PopID();
                 }
             }
@@ -86,8 +85,7 @@ internal sealed class ModPathPicker(PenumbraBrowse browse, CancellationToken lif
                     count++;
                     if (ImGui.Selectable(path.GamePath))
                         choice = path.GamePath;
-                    if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip(path.GamePath);
+                    StudioStyle.Hint(path.GamePath);
                     ImGui.TextDisabled(path.Location);
                 }
                 if (count == 0 && pathTask is null && listTask is null && error is null)
