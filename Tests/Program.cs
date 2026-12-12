@@ -5,6 +5,12 @@ using DJstudio.Core.Mods;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
 
+if (args is ["--gd-live"])
+{
+    await OnlineSourceTests.Live();
+    return 0;
+}
+
 if (args.Length is < 2 or > 3)
 {
     Console.Error.WriteLine("Usage: DJstudio.SmokeTests <ffmpeg executable> <vgmstream-cli executable> [original single-entry ADPCM SCD]");
@@ -17,6 +23,10 @@ try
     await CheckAudio(args[0], args[1], temp.FullName);
     if (args.Length == 3)
         await CheckAdpcm(args[0], args[1], temp.FullName, args[2]);
+    await MusicHttpTests.Check();
+    await OnlineSourceTests.Check(temp.FullName);
+    await MusicCacheTests.Check(temp.FullName);
+    await LyricsTests.Check(temp.FullName);
     await CheckQueue();
     await CheckAnchoredQueue();
     CheckModFiles(temp.FullName);
@@ -100,6 +110,8 @@ static async Task CheckAudio(string executable, string decoder, string directory
         // Verify ScdSoundOptions (Loop + AudioType=BgmDucking + Volume=1.5x) and TrackEntry loop opcodes.
         var loopOpts = new ScdSoundOptions(Loop: true, AudioType: ScdAudioType.BgmDucking, Volume: 1.5f);
         var loopedScd = ScdFile.CreateVorbis(stereoOgg, loopOpts);
+        ScdTimingTests.Check(createdScd, loopedScd, fr);
+        CheckMusicTimeline();
         var soundOffset = BinaryPrimitives.ReadInt32LittleEndian(loopedScd.AsSpan(0x50));
         var trackOffset = BinaryPrimitives.ReadInt32LittleEndian(loopedScd.AsSpan(0x60));
         var audioOffset = BinaryPrimitives.ReadInt32LittleEndian(loopedScd.AsSpan(0x70));
@@ -175,6 +187,37 @@ static async Task CheckAudio(string executable, string decoder, string directory
     catch (InvalidDataException) { }
 }
 
+static void CheckMusicTimeline()
+{
+    var plain = new ScdTiming(150, null, null, 0);
+    var loop = new ScdTiming(150, 10, 145, 0);
+    Require(MusicTimeline.PositionAt(84.625, plain) == 84.625, "mid-song observation");
+    Require(MusicTimeline.PositionAt(151, plain) == 150, "non-looping release tail");
+    Require(MusicTimeline.PositionAt(0.25, loop) == 0.25, "intro or restarted voice");
+    Require(MusicTimeline.PositionAt(145, loop) == 10, "partial loop boundary");
+    Require(MusicTimeline.PositionAt(281.5, loop) == 11.5, "multiple loops without UI updates");
+    Require(MusicTimeline.PositionAt(180.5, new ScdTiming(60, 0, 60, 0)) == 0.5, "full loop");
+    Require(MusicTimeline.PositionAt(42, null) == 42, "unknown duration preserves native time");
+    Require(MusicTimeline.PositionAt(double.NaN, plain) == null && MusicTimeline.PositionAt(-1, plain) == null,
+        "invalid clock is unavailable");
+    var frame = new MusicFrame();
+    Require(frame.Current == null, "no progress before a voice starts");
+    frame.Observe("step", .2, new ScdTiming(.5, null, null, 0), null, null, 0, false);
+    Require(frame.Current == null, "ignore unrelated short effects");
+    frame.Observe("song", 147, loop, "sound/song.scd", 1, 0, false);
+    frame.Observe("effect", 1, new ScdTiming(2, null, null, 0), "sound/effect.scd", 5, 0, false);
+    Require(frame.Current is { Title: "song", Position: 12, CueFrame: 1 }, "action music over effects");
+    frame.Observe("other", 13, plain, "sound/other.scd", 2, 1, false);
+    Require(frame.Ambiguous && frame.Current == null, "do not guess between equivalent voices");
+    frame.Observe("published", 65, plain, null, null, 1, true);
+    Require(frame.Current is { Title: "published", Position: 65 }, "exact published audio wins");
+    frame = new MusicFrame();
+    Require(frame.Current == null, "stop clears old voice");
+    frame.Observe("published", .125, plain, null, null, 1, true);
+    Require(frame.Current is { Position: .125 }, "same song restart uses fresh native position");
+    Console.WriteLine("PASS: SCD timing, Sound selection, native music position and loops");
+}
+
 static async Task CheckAdpcm(string executable, string decoder, string directory, string original)
 {
     var template = await File.ReadAllBytesAsync(original);
@@ -193,6 +236,7 @@ static async Task CheckAdpcm(string executable, string decoder, string directory
         await File.WriteAllBytesAsync(path, result);
         await Run(decoder, "-i", "-o", output, path);
         var (channels, rate, samples) = ReadPcmWave(await File.ReadAllBytesAsync(output));
+        ScdTimingTests.CheckAdpcm(result, samples);
         Require(channels == info.Channels && rate == info.SampleRate && Math.Abs(samples - duration * rate) < rate / 10,
             "independent ADPCM decode from real game template");
         var decoded = await File.ReadAllBytesAsync(output);
@@ -239,7 +283,9 @@ static async Task CheckQueue()
     var order = player.Snapshot().Upcoming;
     player.Move(order[1].Id, -1);
     await WaitFor(() => player.Snapshot().State == PlaybackState.Playing);
+    sessions["A"].PositionSeconds = 12.25;
     player.TogglePause();
+    Require(player.LocalPosition() is { Track.Id: "A", Seconds: 12.25 }, "paused local song position");
     Require(player.Snapshot().State == PlaybackState.Paused && sessions["A"].Paused, "pause");
     player.TogglePause();
     sessions["A"].Finish();
@@ -257,6 +303,7 @@ static async Task CheckQueue()
     player.Stop();
     await WaitFor(() => sessions["stop"].Disposed);
     Require(player.Snapshot().State == PlaybackState.Idle, "stop");
+    Require(player.LocalPosition() == null, "stop clears local title source");
 }
 
 static async Task CheckAnchoredQueue()
@@ -601,6 +648,7 @@ sealed class TestSession : IPlaybackSession
     private readonly TaskCompletionSource completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int disposed;
     public Task Completion => completion.Task;
+    public double? PositionSeconds { get; set; } = 0;
     public bool Paused { get; private set; }
     public bool Disposed => Volatile.Read(ref disposed) != 0;
     public void SetPaused(bool paused) => Paused = paused;

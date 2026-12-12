@@ -77,13 +77,13 @@ public sealed class LocalTrackSource : ITrackSource
             .ToArray());
     }
 
-    public ValueTask<Stream> OpenAudioAsync(string trackId, CancellationToken cancellationToken)
+    public ValueTask<Stream> OpenAudioAsync(Track requested, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Track track;
         lock (sync)
         {
-            if (!tracks.TryGetValue(trackId, out track!))
+            if (requested.Online != null || !tracks.TryGetValue(requested.Id, out track!))
                 throw new FileNotFoundException("曲目已从本地曲库移除。");
         }
         return ValueTask.FromResult<Stream>(new FileStream(track.Id, FileMode.Open, FileAccess.Read,

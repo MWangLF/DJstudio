@@ -54,7 +54,7 @@ public sealed class AudioTranscoder
         return Task.Run(() =>
         {
             using var decoded = AudioDecoder.Open(source, 2, 48_000, cancellationToken, PathHint(source));
-            decoded.WritePcm16Wave(outputWavePath);
+            decoded.WritePcm16Wave(outputWavePath, cancellationToken);
         }, cancellationToken);
     }
 

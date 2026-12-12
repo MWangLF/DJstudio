@@ -1,4 +1,5 @@
 using Dalamud.Configuration;
+using DJstudio.Core.Sources;
 
 namespace DJstudio;
 
@@ -18,4 +19,19 @@ public sealed class Configuration : IPluginConfiguration
     public int ScdAudioType { get; set; }
     public bool ScdOverrideVolume { get; set; }
     public float ScdVolume { get; set; } = 1.0f;
+    public bool HonorificEnabled { get; set; }
+    public bool IncludeLocalPreview { get; set; }
+    public Core.Lyrics.CaptionMode TitleMode { get; set; } = Core.Lyrics.CaptionMode.Lyrics;
+    public int LyricAdvanceMs { get; set; }
+    public Dictionary<string, string> LyricFiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public string? PublishedScd { get; set; }
+    public int PublishedAudioIndex { get; set; }
+    public string? PublishedSource { get; set; } // Legacy local path.
+    public Track? PublishedTrack { get; set; }
+    public List<OnlineSource> MusicSources { get; set; } = [];
+    public string DefaultMusicSource { get; set; } = OnlineSource.BuiltInId;
+    public string GdPlatform { get; set; } = "netease";
+    public int OnlineBitrate { get; set; } = 128;
+    public string MusicCacheFolder { get; set; } = "";
+    public int MusicCacheLimit { get; set; } = 5;
 }

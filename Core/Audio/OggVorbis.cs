@@ -31,7 +31,7 @@ internal sealed class OggVorbis
     public static bool IsSupportedFormat(int channels, int sampleRate)
         => channels is >= 1 and <= 8 && sampleRate is >= 8_000 and <= 192_000;
 
-    public static OggVorbis Read(ReadOnlySpan<byte> data)
+    public static OggVorbis Read(ReadOnlySpan<byte> data, Dictionary<string, long>? loopTags = null)
     {
         if (data.Length < PageHeaderMinSize)
             throw new InvalidDataException("Ogg Vorbis 数据过短，无法包含有效页头。");
@@ -154,7 +154,7 @@ internal sealed class OggVorbis
                         }
                         else if (headersCompleted == 1)
                         {
-                            ParseCommentPacket(packet);
+                            ParseCommentPacket(packet, loopTags);
                             headersCompleted = 2;
                         }
                         else
@@ -254,7 +254,7 @@ internal sealed class OggVorbis
         return new ScdAudioInfo(channels, (int)sampleRate);
     }
 
-    private static void ParseCommentPacket(ReadOnlySpan<byte> packet)
+    private static void ParseCommentPacket(ReadOnlySpan<byte> packet, Dictionary<string, long>? loopTags)
     {
         if (packet.Length < 7 || packet[0] != 0x03 || !packet.Slice(1, 6).SequenceEqual("vorbis"u8))
             throw new InvalidDataException("缺少有效的 Vorbis 注释头。");
@@ -286,14 +286,14 @@ internal sealed class OggVorbis
 
             var entry = packet.Slice(pos, (int)length);
             pos += (int)length;
-            CheckForLoopComment(entry);
+            CheckForLoopComment(entry, loopTags);
         }
 
         if (pos >= packet.Length || (packet[pos] & 0x01) == 0)
             throw new InvalidDataException("Vorbis 注释头缺少帧尾标志位。");
     }
 
-    private static void CheckForLoopComment(ReadOnlySpan<byte> entry)
+    private static void CheckForLoopComment(ReadOnlySpan<byte> entry, Dictionary<string, long>? loopTags)
     {
         var separator = entry.IndexOf((byte)'=');
         if (separator <= 0)
@@ -306,7 +306,15 @@ internal sealed class OggVorbis
             return;
 
         var value = Encoding.UTF8.GetString(entry[(separator + 1)..]).Trim();
-        if (!string.IsNullOrEmpty(value) && value != "0")
+        if (string.IsNullOrEmpty(value))
+            return;
+        if (loopTags != null)
+        {
+            if (!long.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var samples) ||
+                !loopTags.TryAdd(key, samples))
+                throw new InvalidDataException("Vorbis 循环采样位置无效或重复。");
+        }
+        else if (value != "0")
             throw new NotSupportedException($"暂不支持携带循环标签（{key}={value}）的 Ogg Vorbis 音频。");
     }
 

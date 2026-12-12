@@ -502,14 +502,15 @@ public static class ScdFile
         return new TemplateEntry(selected, info, mode, xorByte, interval, padded, excludesAlignment, previousAlignment);
     }
 
-    private static OggVorbis ReadStoredOgg(ReadOnlySpan<byte> encoded, int mode, byte xorByte, int splitSize)
+    internal static OggVorbis ReadStoredOgg(ReadOnlySpan<byte> encoded, int mode, byte xorByte, int splitSize,
+        Dictionary<string, long>? loopTags = null)
     {
         if (mode == 0 || (mode == 0x2002 && xorByte == 0))
-            return OggVorbis.Read(encoded);
+            return OggVorbis.Read(encoded, loopTags);
 
         var decoded = encoded.ToArray();
         ScdVorbisXor.Transform(decoded, mode, xorByte, splitSize, decoded.Length - splitSize);
-        return OggVorbis.Read(decoded);
+        return OggVorbis.Read(decoded, loopTags);
     }
 
     private static List<int> BuildSeekTable(OggVorbis ogg, int splitSize, float interval)

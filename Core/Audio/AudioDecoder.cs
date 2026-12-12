@@ -189,7 +189,7 @@ public sealed class DecodedAudio : ISampleProvider, IDisposable
     }
 
     /// <summary>Streams the decoded audio as a standard 16-bit PCM RIFF WAVE file.</summary>
-    public void WritePcm16Wave(string path)
+    public void WritePcm16Wave(string path, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var format = WaveFormat;
@@ -212,6 +212,7 @@ public sealed class DecodedAudio : ISampleProvider, IDisposable
         int read;
         while ((read = provider.Read(floatBuffer, 0, floatBuffer.Length)) > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (read % format.Channels != 0)
                 read -= read % format.Channels;
             for (var i = 0; i < read; i++)

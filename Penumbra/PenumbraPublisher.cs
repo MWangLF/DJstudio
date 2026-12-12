@@ -64,17 +64,17 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
         }
     }, token);
 
-    public Task PublishAsync(string gamePath, byte[] scd, Guid expectedCollection, CancellationToken token,
+    public Task<string> PublishAsync(string gamePath, byte[] scd, Guid expectedCollection, CancellationToken token,
         string? timelinePath = null, byte[]? timelineBytes = null)
         => PublishCoreAsync(gamePath, scd, expectedCollection, expectedActor: null, timelinePath, timelineBytes, token);
 
-    public Task PublishAsync(string gamePath, byte[] scd, Guid expectedCollection,
+    public Task<string> PublishAsync(string gamePath, byte[] scd, Guid expectedCollection,
         ulong expectedObjectId, int expectedObjectIndex, nint expectedAddress, CancellationToken token,
         string? timelinePath = null, byte[]? timelineBytes = null)
         => PublishCoreAsync(gamePath, scd, expectedCollection,
             (expectedObjectId, expectedObjectIndex, expectedAddress), timelinePath, timelineBytes, token);
 
-    private async Task PublishCoreAsync(
+    private async Task<string> PublishCoreAsync(
         string gamePath,
         byte[] scd,
         Guid expectedCollection,
@@ -149,6 +149,7 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
                     return true;
                 }, token).ConfigureAwait(false);
                 files.PruneUnusedAssets(candidate);
+                return asset.FullPath;
             }
             catch (Exception publishError)
             {
@@ -346,7 +347,15 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
     private Task<T> OnFramework<T>(Func<T> action, CancellationToken token) => framework.RunOnFrameworkThread(() =>
     {
         token.ThrowIfCancellationRequested();
-        return action();
+        try { return action(); }
+        catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException != null)
+        {
+            var cause = ex.GetBaseException();
+            var detail = cause is ArgumentOutOfRangeException { ParamName: "index" }
+                ? "配置集或模组索引越界，请在 Penumbra 中重新扫描模组后重试。"
+                : cause.Message;
+            throw new InvalidOperationException($"Penumbra 调用失败：{detail}", ex);
+        }
     });
 
     private static bool SamePath(string left, string right) =>

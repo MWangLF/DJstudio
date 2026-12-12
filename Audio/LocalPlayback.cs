@@ -13,8 +13,11 @@ internal sealed class LocalPlayback(TrackSources sources, string temporaryDirect
         var wavePath = Path.Combine(temporaryDirectory, $"{Guid.NewGuid():N}.wav");
         try
         {
-            await using var input = await sources.OpenAudioAsync(track, cancellationToken).ConfigureAwait(false);
-            await new AudioTranscoder().DecodePcmAsync(input, wavePath, cancellationToken).ConfigureAwait(false);
+            await sources.DecodeAsync(track, async input =>
+            {
+                await new AudioTranscoder().DecodePcmAsync(input, wavePath, cancellationToken).ConfigureAwait(false);
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             return new Session(wavePath);
         }
@@ -40,6 +43,7 @@ internal sealed class LocalPlayback(TrackSources sources, string temporaryDirect
         private readonly TaskCompletionSource completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task Completion => completion.Task;
+        public double? PositionSeconds => output.GetPosition() / (double)wave.WaveFormat.AverageBytesPerSecond;
 
         public Session(string path)
         {

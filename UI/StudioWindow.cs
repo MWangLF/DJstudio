@@ -31,6 +31,17 @@ internal sealed class StudioWindow : Window, IDisposable
     private readonly Action save;
     private readonly LocalTrackSource local;
     private readonly PlaybackQueue playback;
+    private readonly OnlineSearch online;
+    private readonly MusicCache cache;
+    private int cacheLimit;
+    private readonly SourceEditor sourceEditor;
+    private Track? actionTrack;
+    private Track? localSelection;
+    private bool showSourceEditor;
+    private ActionReplacement.PublishedMusic? savedPublication;
+    private readonly CharacterMusic music;
+    private readonly HonorificTitles titles;
+    private static readonly string[] TitleModes = ["仅歌名", "同步歌词", "歌名 + 歌词"];
     private readonly ActionSoundCatalog actions;
     private readonly ActionReplacement replacement;
     private readonly PenumbraPublisher penumbra;
@@ -50,7 +61,7 @@ internal sealed class StudioWindow : Window, IDisposable
     private Task<CollectionChoice>? collectionQuery;
     private Task<string>? publication;
     private CancellationTokenSource? publicationCancellation;
-    private Track? selected;
+    private Track? selected; // Last song chosen in either library.
     private CollectionChoice? collection;
     private AnchoredBinding? activeAnchored;
     private string filter = "";
@@ -73,14 +84,19 @@ internal sealed class StudioWindow : Window, IDisposable
     private int openRequested;
     private bool focusOnOpen;
 
-    public StudioWindow(Configuration config, Action save, LocalTrackSource local, PlaybackQueue playback,
+    public StudioWindow(Configuration config, Action save, LocalTrackSource local, TrackSources sources, MusicHttp http, PlaybackQueue playback,
         ActionSoundCatalog actions, ActionReplacement replacement, PenumbraPublisher penumbra, AnchoredAction anchoredAction,
-        IPluginLog log, EmotePicker emotePicker, ModPathPicker modPaths, CancellationToken lifetime) : base("DJstudio")
+        CharacterMusic music, HonorificTitles titles, IPluginLog log, EmotePicker emotePicker, ModPathPicker modPaths, CancellationToken lifetime) : base("DJstudio")
     {
         this.config = config;
         this.save = save;
         this.local = local;
         this.playback = playback;
+        cache = sources.Cache;
+        cache.SetManualLyrics(config.LyricFiles.Keys);
+        cacheLimit = config.MusicCacheLimit;
+        this.music = music;
+        this.titles = titles;
         this.actions = actions;
         this.replacement = replacement;
         this.penumbra = penumbra;
@@ -89,6 +105,15 @@ internal sealed class StudioWindow : Window, IDisposable
         this.emotePicker = emotePicker;
         this.modPaths = modPaths;
         this.lifetime = lifetime;
+        online = new OnlineSearch(config, sources, http, () => Save(), lifetime);
+        sourceEditor = new SourceEditor(config, () =>
+        {
+            online.Refresh();
+            if (selected?.Online != null) selected = null;
+            if (actionTrack?.Online != null) actionTrack = null;
+            titles.Reload();
+            Save();
+        });
         scdPath = config.ScdPath;
         customTimelinePath = config.CustomTimelinePath;
         audioIndex = config.AudioIndex;
@@ -111,6 +136,19 @@ internal sealed class StudioWindow : Window, IDisposable
 
     public void Poll()
     {
+        if (replacement.LastPublished is { } last && !ReferenceEquals(savedPublication, last))
+        {
+            savedPublication = last;
+            var stored = last.Track.ForStorage();
+            if (last.File != config.PublishedScd || stored != config.PublishedTrack || last.AudioIndex != config.PublishedAudioIndex)
+            {
+                config.PublishedScd = last.File;
+                config.PublishedSource = null;
+                config.PublishedTrack = stored;
+                config.PublishedAudioIndex = last.AudioIndex;
+                Save();
+            }
+        }
         var open = Interlocked.Exchange(ref openRequested, 0) != 0;
         if (Interlocked.Exchange(ref penumbraDirectoryRequested, null) is { } requestedDirectory)
         {
@@ -177,6 +215,16 @@ internal sealed class StudioWindow : Window, IDisposable
             DrawLibrary();
             ImGui.EndTabItem();
         }
+        if (ImGui.BeginTabItem("联网搜歌"))
+        {
+            if (online.Draw(DrawTrackActions, track =>
+            {
+                if (track != null || selected?.Online != null) selected = track;
+                actionTrack = null;
+            }))
+                showSourceEditor = true;
+            ImGui.EndTabItem();
+        }
         if (ImGui.BeginTabItem("播放队列"))
         {
             DrawQueue();
@@ -189,7 +237,7 @@ internal sealed class StudioWindow : Window, IDisposable
             DrawActions();
             ImGui.EndTabItem();
         }
-        if (ImGui.BeginTabItem("设置"))
+        if (ImGui.BeginTabItem("设置", showSourceEditor ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None))
         {
             DrawSettings();
             ImGui.EndTabItem();
@@ -214,6 +262,7 @@ internal sealed class StudioWindow : Window, IDisposable
 
     public void Dispose()
     {
+        online.Dispose();
         dialogs.Reset();
     }
 
@@ -239,19 +288,7 @@ internal sealed class StudioWindow : Window, IDisposable
             return;
         }
 
-        var isAnchored = playback.Snapshot().Mode == PlaybackMode.Anchored;
-        ImGui.BeginDisabled(selected is null);
-        if (ImGui.Button(isAnchored ? "替换并触发" : "播放") && selected is { } play)
-            playback.PlayNow(play);
-        ImGui.SameLine();
-        if (ImGui.Button("加入队列") && selected is { } enqueue)
-            playback.Enqueue(enqueue);
-        ImGui.SameLine();
-        if (ImGui.Button("用于动作") && selected is not null)
-            openActionTab = true;
-        ImGui.EndDisabled();
-        ImGui.SameLine();
-        ImGui.TextUnformatted(selected?.Title ?? "请选择一首曲目");
+        DrawTrackActions(localSelection);
 
         var pageCount = (tracks.Count + PageSize - 1) / PageSize;
         if (pageCount > 1)
@@ -276,8 +313,11 @@ internal sealed class StudioWindow : Window, IDisposable
             {
                 var track = tracks[index];
                 ImGui.PushID(index);
-                if (ImGui.Selectable($"{ImGuiLabel(track.Title)}###track", track == selected))
-                    selected = track;
+                if (ImGui.Selectable($"{ImGuiLabel(track.Title)}###track", track == localSelection))
+                {
+                    localSelection = selected = track;
+                    actionTrack = null;
+                }
                 if (ImGui.IsItemHovered())
                     ImGui.SetTooltip(track.Id);
                 ImGui.PopID();
@@ -286,11 +326,80 @@ internal sealed class StudioWindow : Window, IDisposable
         ImGui.EndChild();
     }
 
+    private void DrawTrackActions(Track? choice)
+    {
+        var state = playback.Snapshot();
+        var isAnchored = state.Mode == PlaybackMode.Anchored;
+        ImGui.BeginDisabled(choice is null);
+        if (ImGui.Button(isAnchored ? "替换并触发" : "播放") && choice is { } play)
+        {
+            actionTrack = null;
+            playback.PlayNow(play);
+        }
+        ImGui.SameLine();
+        if (ImGui.Button("加入队列") && choice is { } enqueue)
+            playback.Enqueue(enqueue);
+        ImGui.SameLine();
+        if (ImGui.Button("用于动作") && choice is not null)
+        {
+            actionTrack = selected = choice;
+            openActionTab = true;
+        }
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        ImGui.TextUnformatted(choice?.Title ?? "请选择一首曲目");
+        if (choice?.Online != null)
+        {
+            if (state.State == PlaybackState.Loading && state.Current == choice)
+                ImGui.TextDisabled("正在准备音频，可在播放队列中停止。");
+            if (state.Error is { Length: > 0 } message)
+                ImGui.TextUnformatted(message);
+        }
+
+        if (choice is not { } trackForLyrics)
+            ImGui.TextDisabled("选中曲目后可绑定 .lrc 歌词");
+        else
+        {
+            if (ImGui.SmallButton("绑定歌词"))
+            {
+                dialogs.OpenFileDialog("选择同步歌词", ".lrc", (ok, path) =>
+                {
+                    if (!ok || !path.EndsWith(".lrc", StringComparison.OrdinalIgnoreCase))
+                        return;
+                    config.LyricFiles[trackForLyrics.LyricKey] = path;
+                    cache.SetManualLyrics(config.LyricFiles.Keys);
+                    titles.Reload();
+                    Save();
+                });
+            }
+            ImGui.SameLine();
+            if (config.LyricFiles.TryGetValue(trackForLyrics.LyricKey, out var lyricsFile))
+            {
+                if (ImGui.SmallButton("解除绑定"))
+                {
+                    config.LyricFiles.Remove(trackForLyrics.LyricKey);
+                    cache.SetManualLyrics(config.LyricFiles.Keys);
+                    titles.Reload();
+                    Save();
+                }
+                ImGui.SameLine();
+                ImGui.TextUnformatted(Path.GetFileName(lyricsFile));
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(lyricsFile);
+            }
+            else
+                ImGui.TextDisabled(trackForLyrics.Online == null ? "自动匹配同目录同名 .lrc · 在设置中启用称号联动"
+                    : "启用歌词称号后自动向音源取词，手动绑定的 LRC 优先");
+        }
+    }
+
     private void DrawQueue()
     {
         var state = playback.Snapshot();
         var anchored = state.Mode == PlaybackMode.Anchored;
 
+        MusicTimelineView.Draw(music);
+        ImGui.Separator();
         var anchoredToggle = anchored;
         if (ImGui.Checkbox("锚定替换（停用本地音频预览，切歌自动替换并重绘触发动作）", ref anchoredToggle))
         {
@@ -379,10 +488,12 @@ internal sealed class StudioWindow : Window, IDisposable
             RefreshCollection();
 
         var queueState = playback.Snapshot();
-        var effectiveTrack = queueState.Current ?? selected;
-        ImGui.TextUnformatted(queueState.Current is { } playing
+        var effectiveTrack = actionTrack ?? queueState.Current ?? selected;
+        ImGui.TextUnformatted(actionTrack == null && queueState.Current is { } playing
             ? $"当前队列曲目 · {playing.Title}（启用后将实时应用并接管播放队列）"
-            : $"曲目 · {selected?.Title ?? "请从本地曲库选择或先在队列播放"}");
+            : $"曲目 · {effectiveTrack?.Title ?? "请先从本地曲库或联网搜歌中选择曲目"}");
+        if (effectiveTrack?.Online != null)
+            ImGui.TextDisabled("动作替换会将音频写入自管模组，请确认音源和权利人允许此用途。");
 
         ImGui.BeginDisabled(publication is not null);
         ImGui.BeginDisabled(discovery is not null || inspection is not null);
@@ -603,8 +714,132 @@ internal sealed class StudioWindow : Window, IDisposable
         ImGui.EndChild();
     }
 
+    private void DrawCache()
+    {
+        if (ImGui.Button("选择缓存文件夹"))
+        {
+            dialogs.OpenFolderDialog("选择联网音乐缓存目录", (ok, path) =>
+            {
+                if (!ok || string.IsNullOrWhiteSpace(path)) return;
+                config.MusicCacheFolder = path;
+                ApplyCacheSettings();
+            });
+        }
+        ImGui.SameLine();
+        ImGui.TextUnformatted(config.MusicCacheFolder.Length == 0 ? "未选择文件夹" : config.MusicCacheFolder);
+        ImGui.SetNextItemWidth(140);
+        if (ImGui.InputInt("保留最近播放的歌曲数", ref cacheLimit, 1, 5))
+            cacheLimit = Math.Clamp(cacheLimit, 0, MusicCache.MaximumSongs);
+        ImGui.SameLine();
+        ImGui.BeginDisabled(cacheLimit == config.MusicCacheLimit);
+        if (ImGui.Button("应用数量")) ApplyCacheSettings();
+        ImGui.EndDisabled();
+        ImGui.TextDisabled($"0 停用，最多 {MusicCache.MaximumSongs} 首。调小后将移除最久未播放的缓存。仅缓存获准保存的资源。");
+        ImGui.TextDisabled("选择目录后自动保存音频和可用歌词，手动绑定优先。更换目录或停用会保留原缓存。");
+        var recent = cache.Recent;
+        ImGui.TextUnformatted($"{cache.Status} · {recent.Count} / {config.MusicCacheLimit} 首");
+        if (recent.Count == 0) return;
+        var anchored = playback.Snapshot().Mode == PlaybackMode.Anchored;
+        if (ImGui.BeginChild("##cachedSongs", new Vector2(0, ImGui.GetFrameHeightWithSpacing() * Math.Min(5, recent.Count))))
+        {
+            foreach (var item in recent)
+            {
+                var track = item.Track;
+                ImGui.PushID(track.LyricKey);
+                if (ImGui.SmallButton(anchored ? "替换并触发" : "播放"))
+                {
+                    actionTrack = null;
+                    playback.PlayNow(track);
+                }
+                ImGui.SameLine();
+                if (ImGui.SmallButton("加入队列")) playback.Enqueue(track);
+                ImGui.SameLine();
+                if (ImGui.SmallButton("用于动作"))
+                {
+                    actionTrack = selected = track;
+                    openActionTab = true;
+                }
+                ImGui.SameLine();
+                var words = config.LyricFiles.ContainsKey(track.LyricKey) ? "已绑定歌词" : item.HasLyrics ? "有歌词" : "仅音频";
+                ImGui.TextUnformatted($"{track.Title} · {words} · {track.Online?.Platform}");
+                ImGui.PopID();
+            }
+        }
+        ImGui.EndChild();
+    }
+
+    private void ApplyCacheSettings()
+    {
+        config.MusicCacheLimit = cacheLimit;
+        _ = cache.ConfigureAsync(config.MusicCacheFolder, cacheLimit);
+        Save();
+    }
+
     private void DrawSettings()
     {
+        if (showSourceEditor)
+        {
+            ImGui.SetNextItemOpen(true);
+            ImGui.SetScrollY(0);
+            showSourceEditor = false;
+        }
+        if (ImGui.CollapsingHeader("联网音源管理"))
+            sourceEditor.Draw();
+        if (ImGui.CollapsingHeader("联网音乐缓存"))
+            DrawCache();
+        ImGui.Separator();
+        ImGui.TextUnformatted("角色称号");
+        ImGui.SameLine();
+        ImGui.TextDisabled(titles.Connection);
+        var enabled = config.HonorificEnabled;
+        if (ImGui.Checkbox("使用 Honorific 显示正在播放的音乐", ref enabled))
+        {
+            config.HonorificEnabled = enabled;
+            Save();
+        }
+        var mode = (int)config.TitleMode;
+        ImGui.SetNextItemWidth(200);
+        if (ImGui.Combo("显示内容", ref mode, TitleModes, TitleModes.Length))
+        {
+            config.TitleMode = (Core.Lyrics.CaptionMode)mode;
+            Save();
+        }
+        if (config.TitleMode != Core.Lyrics.CaptionMode.Song)
+        {
+            var advance = config.LyricAdvanceMs;
+            ImGui.SetNextItemWidth(200);
+            if (ImGui.InputInt("歌词提前量（毫秒）", ref advance, 100, 1000))
+            {
+                config.LyricAdvanceMs = Math.Clamp(advance, -30000, 30000);
+                Save();
+            }
+            ImGui.TextDisabled("正数提前，负数延后。本地匹配同名 .lrc，联网曲目向音源取词，手动绑定优先。");
+        }
+        var preview = config.IncludeLocalPreview;
+        if (ImGui.Checkbox("本地预听也显示称号（角色音乐优先）", ref preview))
+        {
+            config.IncludeLocalPreview = preview;
+            Save();
+        }
+        ImGui.TextDisabled("仅临时修改本机角色称号。其他同步插件可能将称号分享给他人。");
+        if (enabled)
+        {
+            ImGui.TextUnformatted($"预览 · {titles.Preview ?? "—"}");
+            if (titles.Status.Length != 0)
+                ImGui.TextDisabled(titles.Status);
+            if (titles.Preview != null)
+            {
+                if (ImGui.SmallButton("恢复称号同步")) titles.ResumeSync();
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("用当前歌名或歌词重新接管称号，不重新请求歌词。");
+                if (config.TitleMode != Core.Lyrics.CaptionMode.Song)
+                {
+                    ImGui.SameLine();
+                    if (ImGui.SmallButton("重新读取歌词")) titles.Reload();
+                }
+            }
+        }
+        ImGui.Spacing();
+        ImGui.Separator();
         ImGui.TextUnformatted("音频转换");
         ImGui.TextWrapped("插件已内置托管解码与编码器，无需安装或指定 FFmpeg。");
         ImGui.Spacing();
@@ -631,6 +866,7 @@ internal sealed class StudioWindow : Window, IDisposable
 
         SaveBindingToConfig(binding);
         ActivateAnchoredMode(binding);
+        actionTrack = null;
         playback.PlayNow(track);
         actionStatus = $"已接管播放队列并停用本地预览，正在实时应用：{track.Title}";
         queueStatus = $"已由「动作替换」接管播放队列（{binding.DisplayName}）。";
@@ -763,7 +999,8 @@ internal sealed class StudioWindow : Window, IDisposable
         try
         {
             var track = local.ImportFile(path);
-            selected = track;
+            localSelection = selected = track;
+            actionTrack = null;
             if (!config.MusicFiles.Contains(track.Id, StringComparer.OrdinalIgnoreCase))
             {
                 config.MusicFiles.Add(track.Id);

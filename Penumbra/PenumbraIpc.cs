@@ -1,3 +1,4 @@
+using System.Reflection;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
 
@@ -161,7 +162,21 @@ internal sealed class PenumbraIpc(IDalamudPluginInterface pluginInterface)
 
     public void AssertOtherCollectionsDisabled(Guid collection, string directory)
     {
-        var (code, settings) = allSettings.InvokeFunc(directory, string.Empty, false);
+        try
+        {
+            CheckCollections(collection, directory, ignoreTemporaryCollections: false);
+        }
+        catch (TargetInvocationException ex) when (ex.GetBaseException() is ArgumentOutOfRangeException { ParamName: "index" })
+        {
+            // Penumbra 1.7.2.4 can index past a temporary collection's mod list. The persistent
+            // query still includes inherited and temporary settings on installed collections.
+            CheckCollections(collection, directory, ignoreTemporaryCollections: true);
+        }
+    }
+
+    private void CheckCollections(Guid collection, string directory, bool ignoreTemporaryCollections)
+    {
+        var (code, settings) = allSettings.InvokeFunc(directory, string.Empty, ignoreTemporaryCollections);
         RequireSuccess("GetSettingsInAllCollections", code);
         foreach (var pair in settings)
         {

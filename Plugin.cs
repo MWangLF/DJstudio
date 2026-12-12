@@ -16,9 +16,14 @@ public sealed class Plugin : IDalamudPlugin
     private const string Command = "/djstudio";
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly ICommandManager commands;
+    private readonly IFramework framework;
+    private readonly CharacterMusic music;
+    private readonly HonorificTitles titles;
     private readonly WindowSystem windows = new("DJstudio");
     private readonly StudioWindow window;
     private readonly PlaybackQueue playback;
+    private readonly MusicHttp musicHttp = new();
+    private readonly TrackSources sources;
     private readonly PenumbraBrowse browse;
     private readonly CancellationTokenSource lifetime = new();
 
@@ -36,20 +41,35 @@ public sealed class Plugin : IDalamudPlugin
     {
         this.pluginInterface = pluginInterface;
         this.commands = commands;
+        this.framework = framework;
         var config = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         var local = new LocalTrackSource();
-        var sources = new TrackSources([local]);
+        sources = new TrackSources([local]);
+        _ = sources.Cache.ConfigureAsync(config.MusicCacheFolder, config.MusicCacheLimit);
         var audio = new LocalPlayback(sources, Path.Combine(pluginInterface.GetPluginConfigDirectory(), "preview"));
         playback = new PlaybackQueue(audio.OpenAsync);
         var publisher = new PenumbraPublisher(pluginInterface, framework, objects);
         var anchoredAction = new AnchoredAction(framework, clientState, objects, data, unlockState, targets);
+        var actions = new ActionSoundCatalog(data);
+        var previous = config.PublishedTrack;
+        if (previous == null && config.PublishedSource is { Length: > 0 } path)
+            previous = new Track(local.Id, path, Path.GetFileNameWithoutExtension(path), "");
+        var replacement = new ActionReplacement(data, sources, publisher)
+        {
+            LastPublished = config.PublishedScd != null && previous != null
+                ? new(config.PublishedScd, config.PublishedAudioIndex, previous) : null,
+        };
+        music = new CharacterMusic(clientState, objects, actions, publisher, replacement, log);
+        titles = new HonorificTitles(pluginInterface, objects, log, config, music, playback, sources);
         browse = new PenumbraBrowse(pluginInterface, framework, OpenPenumbraMod);
-        window = new StudioWindow(config, () => pluginInterface.SavePluginConfig(config), local, playback,
-            new ActionSoundCatalog(data), new ActionReplacement(data, sources, publisher), publisher, anchoredAction, log,
+        window = new StudioWindow(config, () => pluginInterface.SavePluginConfig(config), local, sources, musicHttp, playback,
+            actions, replacement, publisher, anchoredAction, music, titles, log,
             new EmotePicker(new EmoteCatalog(data), textures, lifetime.Token), new ModPathPicker(browse, lifetime.Token), lifetime.Token);
         windows.AddWindow(window);
 
         commands.AddHandler(Command, new CommandInfo((_, _) => Open()) { HelpMessage = "打开 DJstudio。" });
+        framework.Update += music.Update;
+        framework.Update += titles.Update;
         pluginInterface.UiBuilder.Draw += Draw;
         pluginInterface.UiBuilder.OpenMainUi += Open;
         pluginInterface.UiBuilder.OpenConfigUi += Open;
@@ -67,6 +87,10 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
+        framework.Update -= titles.Update;
+        titles.Dispose();
+        framework.Update -= music.Update;
+        music.Dispose();
         pluginInterface.UiBuilder.Draw -= Draw;
         pluginInterface.UiBuilder.OpenMainUi -= Open;
         pluginInterface.UiBuilder.OpenConfigUi -= Open;
@@ -77,5 +101,7 @@ public sealed class Plugin : IDalamudPlugin
         lifetime.Cancel();
         lifetime.Dispose();
         playback.Dispose();
+        sources.Cache.Dispose();
+        musicHttp.Dispose();
     }
 }

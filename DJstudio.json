@@ -1,10 +1,11 @@
 {
-  "Author": "DJstudio",
+  "Author": "MWangLF",
   "Name": "DJstudio",
   "InternalName": "DJstudio",
-  "Punchline": "本地曲库、播放队列和 Penumbra 动作音乐。",
-  "Description": "导入本地音频，预听或排队播放，也可以转换成 SCD，为选定的 FF14 动作创建 Penumbra 音效替换。使用 /djstudio 打开。",
+  "Punchline": "本地曲库、联网搜歌、歌词称号与 Penumbra 动作音乐。",
+  "Description": "输入 /djstudio 打开。导入本地歌曲或在线搜索，共用播放队列，支持自定义音源和可选的音频、歌词缓存。可通过 Penumbra 替换动作音乐，在播放队列查看角色音乐进度，通过 Honorific 同步歌名和歌词。内置音频编解码，无需安装 FFmpeg。",
+  "RepoUrl": "https://github.com/MWangLF/DJstudio",
   "ApplicableVersion": "any",
   "DalamudApiLevel": 15,
-  "Tags": ["audio", "music", "penumbra"]
+  "Tags": ["audio", "music", "penumbra", "scd", "honorific"]
 }

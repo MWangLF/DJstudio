@@ -217,6 +217,51 @@ internal sealed class ActionSoundCatalog(IDataManager data)
         return file is not null && file.Data.Length <= MaxResourceSize ? file.DataSpan : [];
     }
 
+    // Match the event to the already playing voice. A PAP can contain multiple animation segments,
+    // so a repeated cue at different frames cannot establish a unique start frame.
+    internal async Task<MusicCue?> FindPlayingCueAsync(ushort timelineId, string file, int sound,
+        Penumbra.PenumbraPublisher publisher, CancellationToken token)
+    {
+        if (timelineId == 0 || !data.GetExcelSheet<ActionTimeline>().TryGetRow(timelineId, out var row))
+            return null;
+        var key = row.Key.ToString();
+        if (string.IsNullOrWhiteSpace(key))
+            return null;
+        foreach (var path in new[] { $"chara/human/c0101/animation/a0001/bt_common/{key}.pap", $"chara/action/{key}.tmb" })
+        {
+            var resolved = await publisher.ResolvePathAsync(path, token).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(resolved))
+                continue;
+            byte[] bytes;
+            if (Path.IsPathFullyQualified(resolved))
+            {
+                if (resolved[1] != ':' || !resolved.EndsWith(Path.GetExtension(path), StringComparison.OrdinalIgnoreCase))
+                    continue;
+                await using var stream = File.OpenRead(resolved);
+                if (stream.Length is <= 0 or > MaxResourceSize)
+                    continue;
+                bytes = new byte[stream.Length];
+                await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+            }
+            else
+            {
+                if (data.GetFile(resolved)?.Data is not { Length: > 0 and <= MaxResourceSize } original)
+                    continue;
+                bytes = original;
+            }
+            var references = path.EndsWith(".pap", StringComparison.Ordinal) ? ReadPapTimelines(bytes) : ReadTimeline(bytes);
+            foreach (var group in references.Sounds.Where(s => s.Index == sound).GroupBy(s => s.Path).Take(16))
+            {
+                var actual = await publisher.ResolvePathAsync(group.Key, token).ConfigureAwait(false);
+                if (actual == null || !string.Equals(actual.Replace('/', '\\'), file, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var frames = group.Select(s => s.Frame).Distinct().Take(2).ToArray();
+                return new MusicCue(group.Key, frames.Length == 1 ? frames[0] : null);
+            }
+        }
+        return null;
+    }
+
     private static TimelineReferences ReadPapTimelines(ReadOnlySpan<byte> bytes)
     {
         var result = new TimelineReferences();
@@ -369,7 +414,7 @@ internal sealed class ActionSoundCatalog(IDataManager data)
 
         var index = ReadInt(bytes, record.Offset + 24);
         if (index >= 0)
-            result.Sounds.Add(new(path, index));
+            result.Sounds.Add(new(path, index, ReadId(bytes, record.Offset + 10)));
     }
 
     private static ReadOnlySpan<byte> ReadTimelineIds(ReadOnlySpan<byte> bytes, int recordEnd, int record, int field)
@@ -484,7 +529,9 @@ internal sealed class ActionSoundCatalog(IDataManager data)
 
     private readonly record struct TimelineRecord(int Offset, TimelineKind Kind);
 
-    private readonly record struct SoundReference(string Path, int? Index);
+    internal sealed record MusicCue(string Path, short? Frame);
+
+    private readonly record struct SoundReference(string Path, int? Index, short? Frame = null);
 
     private sealed class TimelineReferences
     {

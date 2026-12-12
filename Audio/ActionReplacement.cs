@@ -69,8 +69,12 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
             (scd, token) => publisher.PublishAsync(path, scd, collectionId, expectedObjectId, expectedObjectIndex, expectedAddress, token, timelinePath, timelineBytes),
             cancellationToken);
 
+    internal sealed record PublishedMusic(string File, int AudioIndex, Track Track);
+    private volatile PublishedMusic? lastPublished;
+    internal PublishedMusic? LastPublished { get => lastPublished; init => lastPublished = value; }
+
     private async Task<ScdAudioInfo> PublishCoreAsync(Track track, string path, int audioIndex,
-        ScdSoundOptions? soundOptions, Func<byte[], CancellationToken, Task> publish, CancellationToken cancellationToken)
+        ScdSoundOptions? soundOptions, Func<byte[], CancellationToken, Task<string>> publish, CancellationToken cancellationToken)
     {
         var (template, _) = await TryReadTemplateAsync(path, cancellationToken).ConfigureAwait(false);
         var metadata = template is not null ? ScdFile.TryReadMetadata(template) : null;
@@ -82,10 +86,9 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
         if (template is not null && (audioIndex > 0 || metadata is { AudioCount: > 1 }))
         {
             audio = ScdFile.Inspect(template, audioIndex);
-            await using var input = await sources.OpenAudioAsync(track, cancellationToken).ConfigureAwait(false);
-            var encoded = audio.Codec == ScdCodec.MsAdpcm
-                ? await transcoder.EncodeAdpcmAsync(input, audio, cancellationToken).ConfigureAwait(false)
-                : await transcoder.EncodeVorbisAsync(input, audio.Channels, audio.SampleRate, cancellationToken).ConfigureAwait(false);
+            var encoded = await sources.DecodeAsync(track, input => audio.Codec == ScdCodec.MsAdpcm
+                ? transcoder.EncodeAdpcmAsync(input, audio, cancellationToken)
+                : transcoder.EncodeVorbisAsync(input, audio.Channels, audio.SampleRate, cancellationToken), cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             scd = audio.Codec == ScdCodec.MsAdpcm
                 ? ScdFile.ReplaceAdpcm(template, audioIndex, encoded, soundOptions)
@@ -96,15 +99,16 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
             if (audioIndex != 0)
                 throw new InvalidOperationException("单音轨或新建自定义 SCD 路径仅支持 Audio 索引 0。");
             audio = StandardVorbisAudio;
-            await using var input = await sources.OpenAudioAsync(track, cancellationToken).ConfigureAwait(false);
-            var ogg = await transcoder.EncodeVorbisAsync(input, audio.Channels, audio.SampleRate, cancellationToken).ConfigureAwait(false);
+            var ogg = await sources.DecodeAsync(track, input =>
+                transcoder.EncodeVorbisAsync(input, audio.Channels, audio.SampleRate, cancellationToken), cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             var defaultBus = metadata?.BusNumber ?? (byte)16;
             var defaultVolume = metadata?.Volume ?? 0.75f;
             scd = ScdFile.CreateVorbis(ogg, soundOptions, defaultBus, defaultVolume);
         }
 
-        await publish(scd, cancellationToken).ConfigureAwait(false);
+        var file = await publish(scd, cancellationToken).ConfigureAwait(false);
+        lastPublished = new PublishedMusic(file, audioIndex, track);
         return audio;
     }
 

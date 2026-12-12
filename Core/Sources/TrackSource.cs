@@ -1,20 +1,70 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace DJstudio.Core.Sources;
 
-public sealed record Track(string SourceId, string Id, string Title, string Detail);
+public sealed record OnlineSong(string Platform, int Bitrate, string LyricId, string? DirectUrl = null);
+
+public sealed record Track(string SourceId, string Id, string Title, string Detail, OnlineSong? Online = null)
+{
+    // A manual LRC binding follows the recording across qualities, never across providers.
+    public string LyricKey => Online == null ? Id : "online:" + Convert.ToHexString(
+        SHA256.HashData(Encoding.UTF8.GetBytes($"{SourceId}\0{Online.Platform}\0{Id}")));
+
+    public Track ForStorage() => Online?.DirectUrl == null ? this : this with { Online = Online with { DirectUrl = null } };
+}
 
 public interface ITrackSource
 {
     string Id { get; }
     ValueTask<IReadOnlyList<Track>> SearchAsync(string query, CancellationToken cancellationToken);
-    ValueTask<Stream> OpenAudioAsync(string trackId, CancellationToken cancellationToken);
+    ValueTask<Stream> OpenAudioAsync(Track track, CancellationToken cancellationToken);
+    Task<string?> GetLyricsAsync(Track track, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
 }
 
 public sealed class TrackSources(IEnumerable<ITrackSource> providers)
 {
     private readonly Dictionary<string, ITrackSource> sources = providers.ToDictionary(source => source.Id, StringComparer.Ordinal);
+    private volatile Dictionary<string, OnlineProvider> online = new(StringComparer.Ordinal);
+
+    public void ConfigureOnline(MusicHttp http, IEnumerable<OnlineSource> custom)
+    {
+        var next = new Dictionary<string, OnlineProvider>(StringComparer.Ordinal);
+        foreach (var source in custom.Prepend(OnlineSource.BuiltIn))
+        {
+            if (source is not { Enabled: true } || string.IsNullOrWhiteSpace(source.Id) || sources.ContainsKey(source.Id))
+                continue;
+            next.TryAdd(source.Id, new OnlineProvider(source, http));
+        }
+        // Playback and lyrics may be on worker threads while the settings page edits its drafts.
+        online = next;
+    }
+
+    public OnlineProvider Online(string sourceId) => online.TryGetValue(sourceId, out var provider)
+        ? provider : throw new InvalidOperationException("该联网音源已关闭或移除，请重新选择音源。");
+
+    private ITrackSource Resolve(Track track) => sources.TryGetValue(track.SourceId, out var source)
+        ? source : Online(track.SourceId);
 
     public ValueTask<Stream> OpenAudioAsync(Track track, CancellationToken cancellationToken) =>
-        sources.TryGetValue(track.SourceId, out var source)
-            ? source.OpenAudioAsync(track.Id, cancellationToken)
-            : throw new InvalidOperationException($"音源 {track.SourceId} 不可用。");
+        Resolve(track).OpenAudioAsync(track, cancellationToken);
+
+    public MusicCache Cache { get; } = new();
+
+    public async Task<T> DecodeAsync<T>(Track track, Func<Stream, Task<T>> decode, CancellationToken token)
+    {
+        var source = Resolve(track);
+        if (source is OnlineProvider provider && track.Online != null)
+            return await Cache.UseAsync(provider, track, decode, token).ConfigureAwait(false);
+        await using var input = await source.OpenAudioAsync(track, token).ConfigureAwait(false);
+        return await decode(input).ConfigureAwait(false);
+    }
+
+    public Task<string?> GetLyricsAsync(Track track, CancellationToken cancellationToken)
+    {
+        var source = Resolve(track);
+        return source is OnlineProvider provider && track.Online != null
+            ? Cache.LyricsAsync(provider, track, cancellationToken)
+            : source.GetLyricsAsync(track, cancellationToken);
+    }
 }
