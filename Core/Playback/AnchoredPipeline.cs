@@ -2,6 +2,15 @@ using DJstudio.Core.Sources;
 
 namespace DJstudio.Core.Playback;
 
+public enum AnchoredOutcome { Completed, Interrupted }
+
+public interface IAnchoredSession
+{
+    Task<object> PrepareAsync(Track track, bool loop, CancellationToken token);
+    Task<AnchoredOutcome> PlayAsync(Track track, bool loop, object? prepared, Action<string> status,
+        Action started, CancellationToken token);
+}
+
 public interface IAnchoredPlaybackSteps<TActor>
 {
     Task<TActor> ValidateAsync(CancellationToken token);

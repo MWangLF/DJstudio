@@ -3,64 +3,95 @@ using DJstudio.Core.Sources;
 namespace DJstudio.Core.Playback;
 
 public enum PlaybackState { Idle, Loading, Playing, Paused }
-public enum PlaybackMode { Local, Anchored }
-public sealed record QueueItem(long Id, Track Track);
-public sealed record PlaybackSnapshot(
-    PlaybackState State,
-    PlaybackMode Mode,
-    Track? Current,
-    QueueItem[] Upcoming,
-    string? Error,
-    string? Status = null);
+public enum PlaybackMode { Local, Anchored, Pulsar }
+public enum PlayOrder { Sequential, Shuffle, RepeatAll, RepeatOne }
+public sealed record QueueItem(long Id, Track Track, bool Played = false);
+public sealed record PlaybackClock(long Id, long Epoch, Track Track, double? Seconds, double? Duration,
+    bool Playing, bool CanSeek, string? WavePath);
+public sealed record PlaybackSnapshot(PlaybackState State, PlaybackMode Mode, QueueItem? CurrentItem,
+    QueueItem[] Entries, string? Error, string? Status = null, PlayOrder Order = PlayOrder.Sequential,
+    bool External = false, bool Interrupted = false, long RunId = 0)
+{
+    public Track? Current => CurrentItem?.Track;
+    public int Count => Entries.Length + (CurrentItem == null ? 0 : 1);
+    public bool HasNext => Entries.Length > 0 || Order == PlayOrder.RepeatAll && CurrentItem != null;
+    public bool ShowPause => Mode != PlaybackMode.Anchored || Interrupted;
+    public bool CanPause => ShowPause && State is PlaybackState.Playing or PlaybackState.Paused;
+}
 
 public interface IPlaybackSession : IDisposable
 {
     Task Completion { get; }
     double? PositionSeconds { get; }
     double? DurationSeconds => null;
+    string? WavePath => null;
+    bool CanSeek => false;
+    Task SeekAsync(double seconds, CancellationToken token) => Task.CompletedTask;
     void SetPaused(bool paused);
 }
 
 public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackSession>> open) : IDisposable
 {
-    private sealed class Run(Track track, PlaybackMode mode, Func<Track, Action<string>, CancellationToken, Task<string>>? anchored)
+    private sealed class Run(long id, QueueItem item, IAnchoredSession? anchor, bool loop)
     {
-        public Track Track { get; } = track;
-        public PlaybackMode Mode { get; } = mode;
-        public Func<Track, Action<string>, CancellationToken, Task<string>>? Anchored { get; } = anchored;
-        public CancellationTokenSource Cancellation { get; } = new();
-        public Task Cancelled { get; set; } = Task.CompletedTask;
-        public IPlaybackSession? Session { get; set; }
-        public bool AnchoredActive { get; set; }
-        public bool Paused { get; set; }
+        public readonly long Id = id;
+        public readonly QueueItem Item = item;
+        public readonly IAnchoredSession? Anchor = anchor;
+        public readonly bool Loop = loop;
+        public readonly CancellationTokenSource Cancellation = new();
+        public Task Cancelled = Task.CompletedTask;
+        public IPlaybackSession? Session;
+        public bool Active, Paused, Interrupted;
+        public long Epoch;
     }
 
-    private sealed class CleanupRun
+    private sealed class Preparation(QueueItem item, IAnchoredSession anchor)
     {
-        public CancellationTokenSource Cancellation { get; } = new();
-        public Task Cancelled { get; set; } = Task.CompletedTask;
+        private readonly CancellationTokenSource cancel = new();
+        public readonly QueueItem Item = item;
+        public Task<object> Result { get; private set; } = null!;
+
+        public void Start() => Result = Task.Run(() => anchor.PrepareAsync(Item.Track, false, cancel.Token), cancel.Token);
+
+        // A superseded encoder may finish after cancellation. Its result still belongs to this work item.
+        public async Task ReleaseAsync()
+        {
+            try
+            {
+                await cancel.CancelAsync().ConfigureAwait(false);
+                if (await Result.ConfigureAwait(false) is IDisposable owned) owned.Dispose();
+            }
+            catch (Exception) { /* Discarded results cannot affect the next playback session. */ }
+            finally { cancel.Dispose(); }
+        }
     }
 
     private readonly object sync = new();
-    private readonly List<QueueItem> upcoming = [];
+    private readonly List<QueueItem> entries = [];
+    // Includes the pinned row and the played tail. Rotation never changes membership.
+    private readonly Dictionary<string, long> recordings = new(StringComparer.OrdinalIgnoreCase);
     private Task worker = Task.CompletedTask;
     private Run? current;
-    private CleanupRun? cleanup;
-    private PlaybackMode mode = PlaybackMode.Local;
-    private Func<Track, Action<string>, CancellationToken, Task<string>>? anchoredPlay;
+    private Preparation? preparing;
+    private CancellationTokenSource? cleanup;
+    private PlaybackMode mode;
+    private PlayOrder order;
+    private IAnchoredSession? anchored;
     private Func<CancellationToken, Task>? anchoredStop;
-    private long nextId;
-    private bool disposed;
-    private string? error;
-    private string? status;
+    private long nextId, intentVersion;
+    private bool disposed, external;
+    private string? error, status;
 
-    public (Track Track, double? Seconds, double? Duration)? LocalPosition()
+    // A download may outlive a run. Only newer playback commands invalidate its intent.
+    public long IntentVersion { get { lock (sync) return intentVersion; } }
+
+    public PlaybackClock? LocalPosition()
     {
         lock (sync)
         {
-            if (current is not { Mode: PlaybackMode.Local, Session: { } session } || session.Completion.IsCompleted)
-                return null;
-            return (current.Track, session.PositionSeconds, session.DurationSeconds);
+            if (current is not { Session: { } session } run || session.Completion.IsCompleted) return null;
+            return new(run.Id, run.Epoch, run.Item.Track, session.PositionSeconds, session.DurationSeconds,
+                !run.Paused, session.CanSeek, session.WavePath);
         }
     }
 
@@ -71,150 +102,342 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
             var state = current switch
             {
                 null => PlaybackState.Idle,
-                { Mode: PlaybackMode.Anchored, AnchoredActive: true } => PlaybackState.Playing,
-                { Mode: PlaybackMode.Anchored } => PlaybackState.Loading,
-                { Session: null } => PlaybackState.Loading,
-                { Paused: true } => PlaybackState.Paused,
-                _ => PlaybackState.Playing,
+                { Interrupted: true } or { Paused: true } => PlaybackState.Paused,
+                { Active: true } => PlaybackState.Playing,
+                _ => PlaybackState.Loading,
             };
-            return new(state, mode, current?.Track, [..upcoming], error, status);
+            var message = preparing?.Result.Status switch
+            {
+                TaskStatus.RanToCompletion => "下一首 SCD 已就绪",
+                TaskStatus.Faulted => "预生成失败，将在切歌时重试",
+                not null => "正在预生成下一首 SCD…",
+                _ => status,
+            };
+            return new(state, mode, current?.Item, [..entries], error, message, order, external,
+                current?.Interrupted == true, current?.Id ?? 0);
         }
     }
 
-    public void EnableAnchored(
-        Func<Track, Action<string>, CancellationToken, Task<string>> play,
-        Func<CancellationToken, Task>? stop = null)
+    public void SetOrder(PlayOrder value)
     {
-        ArgumentNullException.ThrowIfNull(play);
+        if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
         lock (sync)
         {
-            if (disposed)
-                return;
-            StopCurrent();
+            if (disposed || value == order) return;
+            intentVersion++;
+            order = value;
+            if (order == PlayOrder.RepeatAll || current == null && NextIndex() < 0) ResetRound();
+            if (order == PlayOrder.Shuffle)
+            {
+                // Keep the finished portion at the back when shuffling mid-round.
+                var played = entries.Where(item => item.Played).ToArray();
+                entries.RemoveAll(item => item.Played);
+                for (var i = entries.Count - 1; i > 0; i--)
+                {
+                    int j = Random.Shared.Next(i + 1);
+                    (entries[i], entries[j]) = (entries[j], entries[i]);
+                }
+                entries.AddRange(played);
+            }
+            // A running SCD's loop flag is encoded in the file. Reapply only when that flag changes.
+            if (current is { Anchor: not null, Interrupted: false } run && run.Loop != (value == PlayOrder.RepeatOne))
+            {
+                StopCurrent();
+                Start(run.Item);
+            }
+            else RefreshPreparation();
+        }
+    }
+
+    public void EnableAnchored(IAnchoredSession session, Func<CancellationToken, Task>? stop = null)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        lock (sync)
+        {
+            if (disposed) return;
+            intentVersion++;
+            KeepCurrent();
             CancelCleanup();
             mode = PlaybackMode.Anchored;
-            anchoredPlay = play;
+            external = false;
+            anchored = session;
             anchoredStop = stop;
-            error = null;
-            status = null;
+            error = status = null;
         }
     }
 
-    public void DisableAnchored()
+    public void DisableAnchored() => UsePlayer(false);
+
+    public void UsePlayer(bool pulsar, bool followExternal = false)
     {
         lock (sync)
         {
-            if (disposed)
-                return;
-            StopCurrent();
+            if (disposed) return;
+            var nextMode = pulsar ? PlaybackMode.Pulsar : PlaybackMode.Local;
+            var nextExternal = pulsar && followExternal;
+            if (mode != nextMode || external != nextExternal) intentVersion++;
+            if (mode == PlaybackMode.Anchored || followExternal) KeepCurrent();
             CancelCleanup();
-            mode = PlaybackMode.Local;
-            anchoredPlay = null;
+            mode = nextMode;
+            external = nextExternal;
+            anchored = null;
             anchoredStop = null;
-            error = null;
-            status = null;
+            error = status = null;
         }
     }
 
-    public void Enqueue(Track track)
+    public bool Contains(Track track)
+    {
+        lock (sync) return recordings.ContainsKey(MusicDownload.RecordingKey(track));
+    }
+
+    public bool Enqueue(Track track) => TryInsert(track, null, out _);
+
+    public long? EnqueueAt(Track track, int index)
+    {
+        TryInsert(track, index, out var insertedId);
+        return insertedId;
+    }
+
+    private bool TryInsert(Track track, int? index, out long? insertedId)
     {
         lock (sync)
         {
-            if (disposed)
-                return;
-            upcoming.Add(new(++nextId, track));
-            if (mode == PlaybackMode.Local && current is null)
-                Advance();
+            insertedId = null;
+            if (disposed) return false;
+            var key = MusicDownload.RecordingKey(track);
+            if (recordings.ContainsKey(key)) return false;
+            var item = new QueueItem(++nextId, track);
+            recordings.Add(key, item.Id);
+            if (index == null)
+            {
+                var end = entries.FindLastIndex(entry => !entry.Played) + 1;
+                index = order == PlayOrder.Shuffle ? Random.Shared.Next(end + 1) : end;
+            }
+            entries.Insert(Math.Clamp(index.Value, 0, entries.Count), item);
+            if (mode != PlaybackMode.Anchored && !external && current == null) Advance();
+            else RefreshPreparation();
+            if (current?.Item.Id != item.Id) insertedId = item.Id;
+            return true;
         }
     }
 
-    public void PlayNow(Track track)
+    public void PlayNow(Track track) => PlayNowCore(track, null);
+
+    public bool TryPlayNow(Track track, long expectedVersion) => PlayNowCore(track, expectedVersion);
+
+    private bool PlayNowCore(Track track, long? expectedVersion)
     {
         lock (sync)
         {
-            if (disposed)
-                return;
+            if (disposed || external || expectedVersion.HasValue && expectedVersion.Value != intentVersion) return false;
+            var key = MusicDownload.RecordingKey(track);
+            if (!recordings.TryGetValue(key, out var id))
+            {
+                id = ++nextId;
+                recordings.Add(key, id);
+            }
+            else if (current?.Item.Id != id)
+            {
+                var index = entries.FindIndex(entry => entry.Id == id);
+                // A direct play may request a different quality or the downloaded copy.
+                if (entries[index].Track != track)
+                {
+                    if (preparing?.Item.Id == id) CancelPreparation();
+                    entries[index] = entries[index] with { Track = track };
+                }
+                SkipTo(index);
+                return true;
+            }
+            intentVersion++;
+            if (current != null && current.Item.Id != id) Rotate(current.Item);
             StopCurrent();
             CancelCleanup();
-            error = null;
-            status = null;
-            Start(track);
+            error = status = null;
+            Start(new(id, track));
+            return true;
         }
     }
 
-    public void Next()
+    public bool PlayQueued(long id)
     {
         lock (sync)
         {
-            if (disposed)
-                return;
-            StopCurrent();
+            if (disposed || external) return false;
+            var index = entries.FindIndex(item => item.Id == id);
+            if (index < 0) return false;
+            SkipTo(index);
+            return true;
+        }
+    }
+
+    public void Next(long? expectedRun = null)
+    {
+        lock (sync)
+        {
+            if (disposed || external || expectedRun.HasValue && expectedRun.Value != (current?.Id ?? 0)) return;
+            SkipTo();
+        }
+    }
+
+    private void SkipTo(int? selected = null, bool keepCurrent = true)
+    {
+        intentVersion++;
+        if (entries.Count > 0 && NextIndex() < 0) ResetRound();
+        if (keepCurrent && current != null) Rotate(current.Item);
+        var prepared = TakePreparation();
+        StopCurrent();
+        CancelCleanup();
+        error = status = null;
+        Advance(prepared, selected);
+    }
+
+    public void Stop(long? expectedRun = null) => EndCurrent(expectedRun, remove: false);
+
+    public void RemoveCurrent(long expectedRun) => EndCurrent(expectedRun, remove: true);
+
+    private void EndCurrent(long? expectedRun, bool remove)
+    {
+        lock (sync)
+        {
+            if (disposed || expectedRun.HasValue && current?.Id != expectedRun) return;
+            if (remove)
+            {
+                if (current == null) return;
+                recordings.Remove(MusicDownload.RecordingKey(current.Item.Track));
+                if (entries.Count != 0)
+                {
+                    SkipTo(keepCurrent: false);
+                    return;
+                }
+                StopCurrent();
+            }
+            else KeepCurrent();
+            intentVersion++;
             CancelCleanup();
-            error = null;
             status = null;
-            Advance();
+            if (mode != PlaybackMode.Anchored || anchoredStop is not { } disable) return;
+            var active = cleanup = new CancellationTokenSource();
+            var preceding = worker;
+            error = null;
+            status = "正在停用动作替换…";
+            worker = Task.Run(async () =>
+            {
+                string? failure = null;
+                try
+                {
+                    await preceding.ConfigureAwait(false);
+                    active.Token.ThrowIfCancellationRequested();
+                    await disable(active.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (active.IsCancellationRequested) { }
+                catch (Exception ex) { failure = $"停用动作替换失败：{ex.Message}"; }
+                lock (sync)
+                {
+                    if (cleanup == active)
+                    {
+                        cleanup = null;
+                        error = failure;
+                        status = failure == null ? "已停用后续动作替换。" : null;
+                    }
+                    active.Dispose();
+                }
+            });
         }
     }
 
-    public void Stop()
+    public void TogglePause(long? expectedRun = null)
     {
         lock (sync)
         {
-            if (disposed)
-                return;
-            StopCurrent();
-            if (mode == PlaybackMode.Anchored && anchoredStop is { } disable)
+            if (disposed || current == null || expectedRun.HasValue && current.Id != expectedRun) return;
+            if (current.Interrupted)
             {
-                CancelCleanup();
-                var active = new CleanupRun();
-                cleanup = active;
-                var preceding = worker;
-                error = null;
-                status = "正在停用动作替换…";
-                worker = Task.Run(() => RunStopAsync(disable, active, preceding));
-            }
-            else
-            {
-                CancelCleanup();
-                status = null;
-            }
-        }
-    }
-
-    public void TogglePause()
-    {
-        lock (sync)
-        {
-            if (mode == PlaybackMode.Anchored || current?.Session is not { } session)
+                intentVersion++;
+                var item = current.Item;
+                StopCurrent();
+                error = status = null;
+                Start(item);
                 return;
+            }
+            if (current.Session is not { } session) return;
             try
             {
                 session.SetPaused(!current.Paused);
+                intentVersion++;
                 current.Paused = !current.Paused;
+                current.Epoch++;
             }
-            catch (Exception ex)
-            {
-                error = $"{current.Track.Title}：{ex.Message}";
-            }
+            catch (Exception ex) { error = $"{current.Item.Track.Title}：{ex.Message}"; }
         }
+    }
+
+    public async Task SeekAsync(long runId, double seconds)
+    {
+        Run run;
+        IPlaybackSession session;
+        CancellationToken token;
+        lock (sync)
+        {
+            if (!double.IsFinite(seconds) || current is not { Session: { CanSeek: true } player } active ||
+                active.Id != runId || player.DurationSeconds is not double duration || !double.IsFinite(duration) || duration <= 0) return;
+            run = active;
+            session = player;
+            seconds = Math.Clamp(seconds, 0, duration);
+            token = run.Cancellation.Token;
+        }
+        try
+        {
+            await session.SeekAsync(seconds, token).ConfigureAwait(false);
+            lock (sync) if (current == run) run.Epoch++;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { lock (sync) if (current == run) error = $"调整进度失败：{ex.Message}"; }
     }
 
     public void Remove(long id)
     {
         lock (sync)
-            upcoming.RemoveAll(item => item.Id == id);
+        {
+            var index = entries.FindIndex(item => item.Id == id);
+            if (index < 0) return;
+            recordings.Remove(MusicDownload.RecordingKey(entries[index].Track));
+            entries.RemoveAt(index);
+            RefreshPreparation();
+        }
     }
 
     public void Move(long id, int direction)
     {
-        if (direction is not (-1 or 1))
-            throw new ArgumentOutOfRangeException(nameof(direction));
+        if (direction is not (-1 or 1)) throw new ArgumentOutOfRangeException(nameof(direction));
         lock (sync)
         {
-            var index = upcoming.FindIndex(item => item.Id == id);
+            var index = entries.FindIndex(item => item.Id == id);
             var target = index + direction;
-            if (index >= 0 && target >= 0 && target < upcoming.Count)
-                (upcoming[index], upcoming[target]) = (upcoming[target], upcoming[index]);
+            if (index >= 0 && target >= 0 && target < entries.Count)
+                (entries[index], entries[target]) = (entries[target], entries[index] with { Played = false });
+            RefreshPreparation();
+        }
+    }
+
+    public bool MoveTo(long id, long targetId, bool after)
+    {
+        lock (sync)
+        {
+            if (disposed || id == targetId) return false;
+            var source = entries.FindIndex(item => item.Id == id);
+            var target = entries.FindIndex(item => item.Id == targetId);
+            if (source < 0 || target < 0) return false;
+
+            // The target moves left when removing an earlier item.
+            if (source < target) target--;
+            if (after) target++;
+            if (source == target) return false;
+            var item = entries[source];
+            entries.RemoveAt(source);
+            entries.Insert(target, item with { Played = false });
+            RefreshPreparation();
+            return true;
         }
     }
 
@@ -225,157 +448,182 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
             disposed = true;
             StopCurrent();
             CancelCleanup();
-            upcoming.Clear();
+            entries.Clear();
+            recordings.Clear();
         }
+    }
+
+    private void KeepCurrent()
+    {
+        if (current != null) entries.Insert(0, current.Item);
+        StopCurrent();
+    }
+
+    // Completed rows remain selectable. Only RepeatAll feeds them straight back into playback.
+    private void Rotate(QueueItem item) => entries.Add(item with { Played = order != PlayOrder.RepeatAll });
+
+    private int NextIndex() => entries.FindIndex(item => !item.Played);
+
+    private void ResetRound()
+    {
+        for (var i = 0; i < entries.Count; i++)
+            if (entries[i].Played) entries[i] = entries[i] with { Played = false };
     }
 
     private void StopCurrent()
     {
-        if (current is not { } run)
-            return;
+        CancelPreparation();
+        if (current is not { } run) return;
         current = null;
-        run.Cancelled = run.Cancellation.CancelAsync();
+        if (!run.Interrupted) run.Cancelled = run.Cancellation.CancelAsync();
     }
 
     private void CancelCleanup()
     {
-        if (cleanup is not { } active)
-            return;
+        if (cleanup is not { } active) return;
         cleanup = null;
-        active.Cancelled = active.Cancellation.CancelAsync();
+        _ = active.CancelAsync();
     }
 
-    private void Advance()
+    private void CancelPreparation()
     {
-        if (upcoming.Count == 0)
-            return;
-        var item = upcoming[0];
-        upcoming.RemoveAt(0);
-        Start(item.Track);
+        if (preparing == null) return;
+        _ = preparing.ReleaseAsync();
+        preparing = null;
     }
 
-    private void Start(Track track)
+    private void RefreshPreparation()
+    {
+        if (current is not { Active: true, Anchor: { } anchor, Interrupted: false, Loop: false } run) return;
+        var index = NextIndex();
+        var next = index >= 0 ? entries[index] : order == PlayOrder.RepeatAll ? run.Item : null;
+        if (preparing?.Item.Id == next?.Id) return;
+        CancelPreparation();
+        if (next == null) return;
+        preparing = new(next, anchor);
+        preparing.Start();
+    }
+
+    private Preparation? TakePreparation()
+    {
+        var result = preparing;
+        preparing = null;
+        return result;
+    }
+
+    private void Advance(Preparation? prepared = null, int? selected = null)
+    {
+        var index = selected ?? NextIndex();
+        if (prepared != null && (index < 0 || prepared.Item.Id != entries[index].Id))
+        {
+            _ = prepared.ReleaseAsync();
+            prepared = null;
+        }
+        if (index < 0) return;
+        var item = entries[index];
+        entries.RemoveAt(index);
+        Start(item.Played ? item with { Played = false } : item, prepared);
+    }
+
+    private void Start(QueueItem item, Preparation? prepared = null)
     {
         var preceding = worker;
-        var run = new Run(track, mode, mode == PlaybackMode.Anchored ? anchoredPlay : null);
+        var run = new Run(++nextId, item, anchored, order == PlayOrder.RepeatOne);
         current = run;
-        worker = Task.Run(() => PlayAsync(run, preceding));
+        worker = Task.Run(() => PlayAsync(run, preceding, prepared));
     }
 
-    private void SetStatus(Run run, string message)
-    {
-        lock (sync)
-        {
-            if (current == run)
-                status = message;
-        }
-    }
-
-    private async Task PlayAsync(Run run, Task preceding)
+    private async Task PlayAsync(Run run, Task preceding, Preparation? prepared)
     {
         string? failure = null;
+        bool interrupted = false;
         IPlaybackSession? session = null;
+        var token = run.Cancellation.Token;
         try
         {
             await preceding.ConfigureAwait(false);
-            var token = run.Cancellation.Token;
             token.ThrowIfCancellationRequested();
-            if (run.Mode == PlaybackMode.Anchored)
+            if (run.Anchor is { } anchor)
             {
-                var doneStatus = await run.Anchored!(run.Track, message => SetStatus(run, message), token).ConfigureAwait(false);
+                object? payload = null;
+                if (prepared != null)
+                {
+                    try { payload = await prepared.Result.WaitAsync(token).ConfigureAwait(false); }
+                    catch (Exception) when (!token.IsCancellationRequested) { /* Normal publish retries once. */ }
+                }
+                token.ThrowIfCancellationRequested();
+                var outcome = await anchor.PlayAsync(run.Item.Track, run.Loop, payload, message =>
+                {
+                    lock (sync) if (current == run) status = message;
+                }, () =>
+                {
+                    lock (sync)
+                    {
+                        if (current != run) return;
+                        run.Active = true;
+                        RefreshPreparation();
+                    }
+                }, token).ConfigureAwait(false);
+                interrupted = outcome == AnchoredOutcome.Interrupted || run.Loop;
+            }
+            else
+            {
+                session = await open(run.Item.Track, token).ConfigureAwait(false);
                 lock (sync)
                 {
                     if (current == run)
                     {
-                        run.AnchoredActive = true;
-                        status = doneStatus;
-                    }
-                }
-                await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false);
-            }
-            else
-            {
-                session = await open(run.Track, token).ConfigureAwait(false);
-                lock (sync)
-                {
-                    if (current == run)
                         run.Session = session;
+                        run.Active = true;
+                    }
                 }
                 await session.Completion.WaitAsync(token).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException) when (run.Cancellation.IsCancellationRequested) { }
-        catch (Exception ex)
-        {
-            failure = $"{run.Track.Title}：{ex.Message}";
-        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { failure = $"{run.Item.Track.Title}：{ex.Message}"; }
         finally
         {
-            lock (sync)
-                run.Session = null;
+            if (prepared != null) _ = prepared.ReleaseAsync();
+            lock (sync) run.Session = null;
             try { session?.Dispose(); }
-            catch (Exception ex) { failure ??= $"{run.Track.Title}：{ex.Message}"; }
-
+            catch (Exception ex) { failure ??= $"{run.Item.Track.Title}：{ex.Message}"; }
             Task cancelled;
             lock (sync)
             {
                 if (current == run)
                 {
-                    current = null;
                     error = failure ?? error;
-                    if (run.Mode == PlaybackMode.Anchored)
-                        status = null;
+                    status = null;
+                    if (interrupted)
+                    {
+                        CancelPreparation();
+                        run.Interrupted = true;
+                        status = "未能确认音轨继续播放，队列已暂停。可重播当前曲目或切歌。";
+                    }
                     else
-                        Advance();
+                    {
+                        current = null;
+                        if (failure != null && run.Anchor != null)
+                        {
+                            CancelPreparation();
+                            if (prepared != null) entries.Insert(0, run.Item);
+                            else recordings.Remove(MusicDownload.RecordingKey(run.Item.Track));
+                        }
+                        else if (failure == null && order == PlayOrder.RepeatOne) Start(run.Item);
+                        else
+                        {
+                            if (failure == null) Rotate(run.Item);
+                            else recordings.Remove(MusicDownload.RecordingKey(run.Item.Track));
+                            Advance(TakePreparation());
+                        }
+                    }
                 }
                 cancelled = run.Cancelled;
             }
             try { await cancelled.ConfigureAwait(false); }
             catch (AggregateException) { }
             run.Cancellation.Dispose();
-        }
-    }
-
-    private async Task RunStopAsync(Func<CancellationToken, Task> disable, CleanupRun active, Task preceding)
-    {
-        string? failure = null;
-        string? doneStatus = null;
-        try
-        {
-            await preceding.ConfigureAwait(false);
-            var token = active.Cancellation.Token;
-            token.ThrowIfCancellationRequested();
-            await disable(token).ConfigureAwait(false);
-            doneStatus = "已停用后续动作替换。";
-        }
-        catch (OperationCanceledException) when (active.Cancellation.IsCancellationRequested) { }
-        catch (Exception ex)
-        {
-            failure = $"停用动作替换失败：{ex.Message}";
-        }
-        finally
-        {
-            Task cancelled;
-            lock (sync)
-            {
-                if (cleanup == active)
-                {
-                    cleanup = null;
-                    if (failure is not null)
-                    {
-                        error = failure;
-                        status = null;
-                    }
-                    else if (doneStatus is not null)
-                    {
-                        status = doneStatus;
-                    }
-                }
-                cancelled = active.Cancelled;
-            }
-            try { await cancelled.ConfigureAwait(false); }
-            catch (AggregateException) { }
-            active.Cancellation.Dispose();
         }
     }
 }

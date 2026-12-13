@@ -3,13 +3,39 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Windowing;
 using DJstudio.Core.Playback;
+using DJstudio.Core.Sources;
 using static DJstudio.UI.StudioStyle;
 
 namespace DJstudio.UI;
 
 internal sealed partial class StudioWindow
 {
-    private static readonly string[] PlaybackModes = ["本地预听", "锚定替换"];
+    private static readonly string[] PlaybackModes = ["本地预听", "锚定替换", "Pulsar"];
+    private const float MainContentFadeInDuration = 0.10f;
+    private const float MainContentFadeOutDuration = 0.065f;
+    private RectF? lastMainRect, lastMiniRect;
+    private Vector2? pendingMiniPos;
+    private bool closingToMini, pendingSwitchToMain, focusMini, focusTransition;
+    private BezierTween mainContentFade;
+    private readonly WindowModeTransition modeTransition = new();
+
+    private readonly record struct PlayerSharedLayout(
+        RectF CardRect,
+        Vector2 CoverPos,
+        Vector2 TitlePos,
+        float TitleWidth,
+        Vector2 BadgePos,
+        float BadgeWidth,
+        Vector2 BarStart,
+        float BarLength,
+        Vector2 ClockPos,
+        float ClockWidth,
+        Vector2 StatusPos,
+        float StatusWidth,
+        Vector2 PauseCenter,
+        Vector2 NextCenter,
+        Vector2 StopCenter,
+        Vector2 ExpandCenter);
 
     private sealed class MiniWindow : Window
     {
@@ -22,12 +48,297 @@ internal sealed partial class StudioWindow
             SizeCondition = ImGuiCond.Always;
             Flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoResize |
                     ImGuiWindowFlags.NoScrollWithMouse;
-            AllowClickthrough = AllowPinning = false;
+            AllowClickthrough = AllowPinning = AllowBackgroundBlur = false;
+            DisableFadeInFadeOut = DisableWindowSounds = true;
         }
 
-        public override void PreDraw() => Push(mini: true);
+        public override void PreDraw()
+        {
+            Push(mini: true);
+            if (owner.pendingMiniPos is { } pos)
+            {
+                ImGui.SetNextWindowPos(pos, ImGuiCond.Always);
+                owner.pendingMiniPos = null;
+            }
+            if (owner.focusMini)
+            {
+                owner.focusMini = false;
+                ImGui.SetNextWindowFocus();
+            }
+        }
+
         public override void PostDraw() => Pop();
-        public override void Draw() => owner.DrawPlayer(owner.playback.Snapshot(), true);
+
+        public override void Draw()
+        {
+            var pos = ImGui.GetWindowPos();
+            owner.lastMiniRect = new RectF(pos, pos + ImGui.GetWindowSize());
+            owner.DrawPlayer(owner.playback.Snapshot(), true);
+            EndFloatingOverlays();
+        }
+    }
+
+    // Real Window inside the same WindowSystem so ImGui focus stays inside DJstudio throughout the morph
+    // and never leaks to background Dalamud windows (e.g. Plugin Installer).
+    private sealed class TransitionWindow : Window
+    {
+        private readonly StudioWindow owner;
+
+        public TransitionWindow(StudioWindow owner) : base("DJstudio 过渡##DJstudioModeTransition")
+        {
+            this.owner = owner;
+            Flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove |
+                    ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoSavedSettings |
+                    ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoDocking;
+            AllowClickthrough = AllowPinning = AllowBackgroundBlur = RespectCloseHotkey = false;
+            DisableFadeInFadeOut = DisableWindowSounds = true;
+        }
+
+        public override void PreDraw()
+        {
+            Push();
+            ImGui.PushStyleColor(ImGuiCol.WindowBg, Vector4.Zero);
+            ImGui.PushStyleColor(ImGuiCol.Border, Vector4.Zero);
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 0f);
+            var rect = owner.modeTransition.CurrentRect;
+            var size = Vector2.Max(new Vector2(8f), rect.Size);
+            ImGui.SetNextWindowPos(rect.Min, ImGuiCond.Always);
+            ImGui.SetNextWindowSize(size, ImGuiCond.Always);
+            if (owner.focusTransition)
+            {
+                owner.focusTransition = false;
+                ImGui.SetNextWindowFocus();
+            }
+        }
+
+        public override void PostDraw()
+        {
+            ImGui.PopStyleVar(2);
+            ImGui.PopStyleColor(2);
+            Pop();
+        }
+
+        public override void Draw() => owner.DrawTransitionBody(ImGui.GetWindowDrawList());
+    }
+
+    private void SwitchToMini()
+    {
+        if (closingToMini || modeTransition.Active && modeTransition.Destination == WindowModeTransition.Target.Mini) return;
+        pressedTrack = null;
+        pressedTipRect = null;
+        pressedTipText = "";
+        draggingTrack = false;
+        bubbleAnim.Cancel();
+        CancelAllCombos();
+        CancelFloatingOverlays();
+        closingToMini = true;
+        mainContentFade.ResetFrom(mainContentFade.Current, 0f, MainContentFadeOutDuration);
+    }
+
+    private void BeginMiniMorph()
+    {
+        var display = ImGui.GetIO().DisplaySize;
+        var mainRect = lastMainRect ?? RectF.CenteredAt(display * 0.5f, new Vector2(888, 570) * G, Vector2.Zero, display);
+        var targetMini = lastMiniRect ?? WindowModeTransition.DefaultMiniRect(mainRect, new Vector2(440, 82) * G, display);
+        if (lastMiniRect == null) pendingMiniPos = targetMini.Min;
+        DisableWindowSounds = true;
+        IsOpen = false;
+        Mini.IsOpen = false;
+        Transition.IsOpen = true;
+        focusTransition = true;
+        modeTransition.Start(WindowModeTransition.Target.Mini, mainRect, targetMini);
+    }
+
+    private void SwitchToMain()
+    {
+        if (closingToMini)
+        {
+            closingToMini = false;
+            mainContentFade.ResetFrom(mainContentFade.Current, 1f, MainContentFadeInDuration);
+            return;
+        }
+        CancelFloatingOverlays();
+        var display = ImGui.GetIO().DisplaySize;
+        var mainSize = new Vector2(888, 570) * G;
+        var miniSize = new Vector2(440, 82) * G;
+        var miniRect = lastMiniRect ?? (modeTransition.Active ? modeTransition.MiniRect
+            : lastMainRect is { } knownMain ? WindowModeTransition.DefaultMiniRect(knownMain, miniSize, display)
+            : RectF.CenteredAt(display * 0.5f, miniSize, Vector2.Zero, display));
+        var targetMain = lastMainRect ?? WindowModeTransition.DefaultMainRect(miniRect, mainSize, display);
+        DisableWindowSounds = true;
+        IsOpen = false;
+        Mini.IsOpen = false;
+        Transition.IsOpen = true;
+        focusTransition = true;
+        modeTransition.Start(WindowModeTransition.Target.Main, miniRect, targetMain);
+    }
+
+    private static PlayerSharedLayout ComputePlayerLayout(RectF winRect, bool mini, bool showPause, float badgeWidth, float clockWidth)
+    {
+        var gap = MathF.Round(6 * G);
+        var start = mini ? winRect.Min : new Vector2(winRect.Min.X, winRect.Max.Y - MathF.Round(88 * G));
+        var width = winRect.Size.X;
+        var midOffset = (mini ? 41 : 44) * G;
+        var midY = start.Y + midOffset;
+        var coverSize = 54 * G;
+        var coverPos = new Vector2(start.X + (mini ? 12 : 18) * G, midY - coverSize * 0.5f);
+        var controls = width - (mini ? 43 : 148) * G;
+        var next = controls - 84 * G;
+        var left = (mini ? 78 : 86) * G;
+        var textEnd = mini ? next - (showPause ? 46 : 7) * G : Math.Min(width * .30f, 315 * G);
+        var titleSpan = textEnd - left;
+        var titlePos = new Vector2(start.X + left, midY - 12 * G);
+        var titleWidth = mini ? titleSpan - badgeWidth - 6 * G : titleSpan - 8 * G;
+        var badgePos = titlePos + new Vector2(titleSpan - badgeWidth, 0);
+        var timeX = mini ? left : textEnd + 6 * G;
+        var timeWidth = mini ? titleSpan : next - timeX - (showPause ? 64 : 22) * G;
+        var timeOrigin = new Vector2(start.X + timeX, midY + (mini ? 4 : -30) * G);
+        var barStart = new Vector2(timeOrigin.X, timeOrigin.Y + (mini ? 10 : 31) * G);
+        var barLength = mini ? timeWidth - clockWidth - 10 * G : timeWidth;
+        var clockPos = timeOrigin + new Vector2(timeWidth - clockWidth, (mini ? 10 : 11) * G);
+        var statusPos = timeOrigin + new Vector2(0, 10 * G);
+        var cardRect = mini ? winRect : new RectF(new(winRect.Min.X + gap, start.Y + gap), new(winRect.Max.X - gap, winRect.Max.Y - gap));
+        return new(
+            cardRect,
+            coverPos,
+            titlePos,
+            MathF.Max(0f, titleWidth),
+            badgePos,
+            badgeWidth,
+            barStart,
+            MathF.Max(0f, barLength),
+            clockPos,
+            clockWidth,
+            statusPos,
+            MathF.Max(0f, timeWidth),
+            new(start.X + next - 41 * G + 17 * G, midY),
+            new(start.X + next + 18 * G, midY),
+            new(start.X + next + 43 * G + 17 * G, midY),
+            new(start.X + controls + 16 * G, midY));
+    }
+
+    private void DrawTransitionBody(ImDrawListPtr draw)
+    {
+        if (!modeTransition.Active) return;
+
+        var rect = modeTransition.CurrentRect;
+        var size = rect.Size;
+        if (size.X <= 4f || size.Y <= 4f) return;
+
+        var snapshot = playback.Snapshot();
+        var anchored = snapshot.Mode == PlaybackMode.Anchored;
+        var sending = snapshot.Mode == PlaybackMode.Pulsar;
+        var localPos = playback.LocalPosition();
+        var external = snapshot.External ? pulsar.External : null;
+        var game = sending || localPos != null || snapshot.Interrupted ? null : music.Current;
+        var active = game != null ? game.Value.Track : snapshot.Current;
+        var preview = !sending && game == null && snapshot.Current == null && currentPage == Page.Local ? localSelection : null;
+        var title = external is { Title.Length: > 0 } ? external.Title : game?.Title ??
+            (active != null ? SongName(active) : preview != null ? SongName(preview) : "暂未播放");
+        var mode = PlaybackModes[(int)snapshot.Mode];
+        var status = sending ? pulsar.CommandError ?? pulsar.Status : game != null ? "角色音乐" : snapshot.State switch
+        {
+            PlaybackState.Loading => anchored ? "正在应用替换…" : "正在准备音频…",
+            PlaybackState.Paused => anchored ? "等待手动重播" : "预听已暂停",
+            PlaybackState.Playing => anchored ? music.Status ?? "等待角色音乐" : "正在预听",
+            _ => music.Status ?? (snapshot.Entries.Length > 0 ? "等待播放队首" : preview == null ? "等待播放" : "已选 · 未播放"),
+        };
+        var showPause = snapshot.ShowPause;
+        var paused = external != null ? !external.Playing : snapshot.State == PlaybackState.Paused;
+        var pauseEnabled = external != null ? !pulsar.Busy && external.Duration > 0 : snapshot.CanPause;
+        var hasNext = snapshot.HasNext;
+        var nextEnabled = external != null ? !pulsar.Busy : hasNext;
+        var stopEnabled = external != null ? !pulsar.Busy : snapshot.Current != null;
+
+        var pos = game != null ? game.Value.Position : external?.Position ?? localPos?.Seconds;
+        var total = game != null ? game.Value.Timing?.Duration : external?.Duration ?? localPos?.Duration;
+        var validTime = total > 0 && double.IsFinite(total.Value) && pos.HasValue && double.IsFinite(pos.Value);
+        var clock = $"{MusicTimelineView.Clock(pos)} / {MusicTimelineView.Clock(total)}";
+        var clockWidth = ImGui.CalcTextSize(clock).X + 2 * G;
+        var badgeWidth = ImGui.CalcTextSize(mode).X + 4 * G;
+
+        var mainLayout = ComputePlayerLayout(modeTransition.MainRect, mini: false, showPause, badgeWidth, clockWidth);
+        var miniLayout = ComputePlayerLayout(modeTransition.MiniRect, mini: true, showPause, badgeWidth, clockWidth);
+
+        var k = modeTransition.MiniBlend;
+        var rounding = float.Lerp(7 * G, 8 * G, k);
+        var bg = Vector4.Lerp(MainWindowBg, MiniWindowBg, k);
+
+        // Outer window container morphing cleanly between main window and mini player.
+        draw.AddRectFilled(rect.Min, rect.Max, ImGui.GetColorU32(bg), rounding);
+        draw.PushClipRect(rect.Min, rect.Max, true);
+
+        // Shared player card surface (merges seamlessly into the mini player background).
+        var cardAlpha = 1f - k;
+        if (cardAlpha > 0.01f)
+        {
+            var cardRect = RectF.Lerp(mainLayout.CardRect, miniLayout.CardRect, k);
+            draw.AddRectFilled(cardRect.Min, cardRect.Max, ImGui.GetColorU32(WithAlpha(Card, cardAlpha)), CardRadius);
+            draw.AddRect(cardRect.Min, cardRect.Max, ImGui.GetColorU32(WithAlpha(Edge, Edge.W * cardAlpha)), CardRadius);
+        }
+
+        // 1. Real album cover (or matching built-in bars) gliding between exact player coordinates.
+        var coverPos = Vector2.Lerp(mainLayout.CoverPos, miniLayout.CoverPos, k);
+        cover.DrawTo(draw, coverPos, 54 * G);
+
+        // 2. Real track title.
+        var titlePos = Vector2.Lerp(mainLayout.TitlePos, miniLayout.TitlePos, k);
+        var titleWidth = float.Lerp(mainLayout.TitleWidth, miniLayout.TitleWidth, k);
+        if (titleWidth > 4 * G) Label(draw, titlePos, titleWidth, title, Ink);
+
+        // 3. Real playback progress bar and real clock text (or mini status text when idle).
+        var barStart = Vector2.Lerp(mainLayout.BarStart, miniLayout.BarStart, k);
+        var barLength = float.Lerp(mainLayout.BarLength, miniLayout.BarLength, k);
+        var clockPos = Vector2.Lerp(mainLayout.ClockPos, miniLayout.ClockPos, k);
+        var trackAlpha = validTime ? 1f : Math.Clamp(1f - k * 1.6f, 0f, 1f);
+        if (trackAlpha > 0.01f)
+        {
+            Label(draw, clockPos, clockWidth, clock, WithAlpha(Ink, trackAlpha));
+            if (barLength > 8 * G)
+            {
+                var h = 2 * G;
+                draw.AddRectFilled(new(barStart.X, barStart.Y - h), new(barStart.X + barLength, barStart.Y + h),
+                    ImGui.GetColorU32(WithAlpha(Edge, Edge.W * trackAlpha)), h);
+                if (validTime)
+                {
+                    var cursor = barStart.X + barLength * (float)Math.Clamp(pos!.Value / total!.Value, 0, 1);
+                    draw.AddRectFilled(new(barStart.X, barStart.Y - h), new(cursor, barStart.Y + h), ImGui.GetColorU32(Accent), h);
+                    draw.AddRectFilled(new(cursor - G, barStart.Y - 5 * G), new(cursor + G, barStart.Y + 5 * G), ImGui.GetColorU32(Ink), G);
+                }
+            }
+        }
+
+        // Mini-only real controls fade smoothly into exact final coordinates so the handoff never flickers.
+        var miniOnlyAlpha = MotionCurve.EaseOut(Math.Clamp((k - 0.55f) / 0.45f, 0f, 1f));
+        if (miniOnlyAlpha > 0.01f)
+        {
+            var miniOffset = rect.Min - modeTransition.MiniRect.Min;
+            Label(draw, miniLayout.BadgePos + miniOffset, miniLayout.BadgeWidth, mode, WithAlpha(Highlight, miniOnlyAlpha));
+            Icon(draw, FontAwesomeIcon.Expand, miniLayout.ExpandCenter + miniOffset, WithAlpha(Muted, miniOnlyAlpha));
+            if (!validTime && miniLayout.StatusWidth > 8 * G)
+                Label(draw, miniLayout.StatusPos + miniOffset, miniLayout.StatusWidth, status, WithAlpha(Muted, miniOnlyAlpha));
+        }
+
+        // 4. Real shared playback buttons (pause/play, next, stop) gliding between exact coordinates.
+        // Match IconButton's exact enabled/primary color rule so disabled buttons stay dim and never light up purple.
+        static void DrawSharedRoundButton(ImDrawListPtr dl, Vector2 center, float radius, FontAwesomeIcon icon, bool primary, bool enabled)
+        {
+            var fill = primary && enabled ? Accent : Raised;
+            var alpha = enabled ? 1f : ImGui.GetStyle().DisabledAlpha;
+            dl.AddCircleFilled(center, radius, ImGui.GetColorU32(WithAlpha(fill, fill.W * alpha)));
+            Icon(dl, icon, center, WithAlpha(Ink, alpha));
+        }
+        if (showPause)
+            DrawSharedRoundButton(draw, Vector2.Lerp(mainLayout.PauseCenter, miniLayout.PauseCenter, k), 17 * G,
+                paused ? FontAwesomeIcon.Play : FontAwesomeIcon.Pause, primary: false, pauseEnabled);
+        DrawSharedRoundButton(draw, Vector2.Lerp(mainLayout.NextCenter, miniLayout.NextCenter, k), 18 * G,
+            FontAwesomeIcon.StepForward, primary: true, nextEnabled);
+        DrawSharedRoundButton(draw, Vector2.Lerp(mainLayout.StopCenter, miniLayout.StopCenter, k), 17 * G,
+            FontAwesomeIcon.Stop, primary: false, stopEnabled);
+
+        draw.PopClipRect();
+        draw.AddRect(rect.Min, rect.Max, ImGui.GetColorU32(Edge), rounding);
     }
 
     private void DrawPlayer(PlaybackSnapshot snapshot, bool mini)
@@ -35,36 +346,39 @@ internal sealed partial class StudioWindow
         var start = ImGui.GetCursorScreenPos();
         var width = ImGui.GetContentRegionAvail().X;
         var anchored = snapshot.Mode == PlaybackMode.Anchored;
-        var localTime = playback.LocalPosition();
-        // Keep manually triggered game music visible even if the anchored queue is idle.
-        var game = mini && localTime != null ? null : music.Current;
+        var sending = snapshot.Mode == PlaybackMode.Pulsar;
+        var local = playback.LocalPosition();
+        var external = snapshot.External ? pulsar.External : null;
+        var game = sending || local != null || snapshot.Interrupted ? null : music.Current;
         var active = game != null ? game.Value.Track : snapshot.Current;
-        var idle = game == null && snapshot.Current == null;
-        var preview = idle && currentPage == Page.Local ? localSelection : null;
-        var title = game?.Title ?? (active != null ? SongName(active) : preview != null ? SongName(preview) : "暂未播放");
-        var modeIndex = anchored ? 1 : 0;
-        var mode = PlaybackModes[modeIndex];
+        var preview = !sending && game == null && snapshot.Current == null && currentPage == Page.Local ? localSelection : null;
+        var title = external is { Title.Length: > 0 } ? external.Title : game?.Title ??
+            (active != null ? SongName(active) : preview != null ? SongName(preview) : "暂未播放");
+        var mode = PlaybackModes[(int)snapshot.Mode];
         var detail = game != null ? "角色音乐" : preview != null ? "已选 · 未播放" : mode;
         if (anchored && activeAnchored != null && (game == null || game.Value.Track != null))
             detail += " · " + activeAnchored.DisplayName;
-        if (snapshot.State == PlaybackState.Paused && game == null) detail = "预听已暂停";
-        var status = game != null ? "角色音乐" : snapshot.State switch
+        if (snapshot.Interrupted) detail = "锚定队列已暂停";
+        else if (sending) detail = "Pulsar · " + (snapshot.External ? "Beefweb" : "队列");
+        else if (snapshot.State == PlaybackState.Paused && game == null) detail = "预听已暂停";
+        var status = sending ? pulsar.CommandError ?? pulsar.Status : game != null ? "角色音乐" : snapshot.State switch
         {
             PlaybackState.Loading => anchored ? "正在应用替换…" : "正在准备音频…",
-            PlaybackState.Paused => "已暂停",
+            PlaybackState.Paused => anchored ? "等待手动重播" : "预听已暂停",
             PlaybackState.Playing => anchored ? music.Status ?? "等待角色音乐" : "正在预听",
-            _ => music.Status ?? (snapshot.Upcoming.Length > 0 ? "等待播放队首" : preview == null ? "等待播放" : "已选 · 未播放"),
+            _ => music.Status ?? (snapshot.Entries.Length > 0 ? "等待播放队首" : preview == null ? "等待播放" : "已选 · 未播放"),
         };
         var mid = (mini ? 41 : 44) * G;
         var size = 54 * G;
         ImGui.SetCursorScreenPos(start + new Vector2((mini ? 12 : 18) * G, mid - size / 2));
         var artwork = active ?? preview;
         if (game == null && artwork?.Online != null && snapshot.State == PlaybackState.Loading) artwork = null;
-        cover.Draw(artwork, game?.SourceFile, size);
+        cover.Draw(artwork, external?.Path ?? game?.SourceFile, size);
         var controls = width - (mini ? 43 : 148) * G;
         var next = controls - 84 * G;
         var left = (mini ? 78 : 86) * G;
-        var textEnd = mini ? next - (anchored ? 7 : 46) * G : Math.Min(width * .30f, 315 * G);
+        var showPause = snapshot.ShowPause;
+        var textEnd = mini ? next - (showPause ? 46 : 7) * G : Math.Min(width * .30f, 315 * G);
         var titleWidth = textEnd - left;
         var titleStart = start + new Vector2(left, mid - 12 * G);
         if (mini)
@@ -76,13 +390,13 @@ internal sealed partial class StudioWindow
         else
         {
             Label(titleStart, titleWidth - 8 * G, title, Ink);
-            Label(titleStart + new Vector2(0, 25 * G), titleWidth - 8 * G, detail, Muted);
+            Label(titleStart + new Vector2(0, 25) * G, titleWidth - 8 * G, detail, WithAlpha(Muted, mainContentFade.Current));
         }
         ImGui.SetCursorScreenPos(start + new Vector2(left, mid - 24 * G));
         ImGui.Dummy(new Vector2(titleWidth, (mini ? 25 : 48) * G));
-        Hint($"{title}\n{detail}" + (activeAnchored == null ? "" : $"\n{activeAnchored.ScdPath} · Audio {activeAnchored.AudioIndex}"));
+        Hint($"{title}\n{detail}\n{status}" + (activeAnchored == null ? "" : $"\n{activeAnchored.ScdPath} · Audio {activeAnchored.AudioIndex}"));
         var timeX = mini ? left : textEnd + 6 * G;
-        var timeWidth = mini ? titleWidth : next - timeX - (anchored ? 22 : 64) * G;
+        var timeWidth = mini ? titleWidth : next - timeX - (showPause ? 64 : 22) * G;
         ImGui.SetCursorScreenPos(start + new Vector2(timeX, mid + (mini ? 4 : -30) * G));
         if (mini && snapshot.Error is { Length: > 0 } error)
         {
@@ -90,40 +404,56 @@ internal sealed partial class StudioWindow
             ImGui.Dummy(new Vector2(timeWidth, 20 * G));
             Hint(error);
         }
-        else MusicTimelineView.Draw(timeWidth, game, localTime?.Seconds, localTime?.Duration, status, mini);
-
-        if (!anchored)
+        else
+        {
+            var canSeek = external != null ? !pulsar.Busy && external.Path != null : local?.CanSeek == true;
+            var target = MusicTimelineView.Draw(timeWidth, game, external?.Position ?? local?.Seconds, external?.Duration ?? local?.Duration,
+                status, mini, canSeek ? (external != null ? $"external{external.Epoch}" : $"local{local!.Id}") : null,
+                mini ? 1f : mainContentFade.Current);
+            if (target.HasValue)
+            {
+                if (external != null) pulsar.Control("seek", external.Epoch, target);
+                else if (local != null) _ = playback.SeekAsync(local.Id, target.Value);
+            }
+        }
+        if (showPause)
         {
             ImGui.SetCursorScreenPos(start + new Vector2(next - 41 * G, mid - 17 * G));
-            var paused = snapshot.State == PlaybackState.Paused;
-            if (IconButton("预听暂停", paused ? FontAwesomeIcon.Play : FontAwesomeIcon.Pause, paused ? "继续预听" : "暂停预听",
-                34, enabled: snapshot.State is PlaybackState.Playing or PlaybackState.Paused, round: true)) playback.TogglePause();
+            var paused = external != null ? !external.Playing : snapshot.State == PlaybackState.Paused;
+            var hint = snapshot.Interrupted ? "从头重播当前动作" : paused ? "继续播放" : "暂停播放";
+            if (IconButton("播放暂停", paused ? FontAwesomeIcon.Play : FontAwesomeIcon.Pause, hint, 34,
+                enabled: external != null ? !pulsar.Busy && external.Duration > 0 : snapshot.CanPause, round: true))
+            {
+                if (external != null) pulsar.Control(paused ? "play" : "pause", external.Epoch);
+                else playback.TogglePause(snapshot.RunId);
+            }
         }
         ImGui.SetCursorScreenPos(start + new Vector2(next, mid - 18 * G));
-        var hint = snapshot.Upcoming.Length == 0 ? "待播队列为空" : snapshot.Current == null ? "播放队首" : "下一首";
-        if (IconButton("下一首", FontAwesomeIcon.StepForward, hint, 36, true, snapshot.Upcoming.Length > 0, true)) playback.Next();
+        var hasNext = snapshot.HasNext;
+        if (IconButton("下一首", FontAwesomeIcon.StepForward, external != null ? "foobar2000 下一首" : !hasNext ? "没有下一首" :
+            snapshot.Current == null ? "播放队首" : "下一首", 36, true, external != null ? !pulsar.Busy : hasNext, true))
+        {
+            if (external != null) pulsar.Control("next", external.Epoch);
+            else playback.Next(snapshot.RunId);
+        }
         ImGui.SetCursorScreenPos(start + new Vector2(next + 43 * G, mid - 17 * G));
-        if (IconButton("停止", FontAwesomeIcon.Stop, anchored ? "停止队列并停用后续动作替换" : "停止本地预听", 34,
-            enabled: snapshot.Current != null, round: true)) playback.Stop();
+        if (IconButton("停止", FontAwesomeIcon.Stop, anchored ? "停止队列并停用后续动作替换" : external != null ? "停止 foobar2000 播放" : "停止播放", 34,
+            enabled: external != null ? !pulsar.Busy : snapshot.Current != null, round: true))
+        {
+            if (external != null) pulsar.Control("stop", external.Epoch);
+            else playback.Stop(snapshot.RunId);
+        }
         if (mini)
         {
             ImGui.SetCursorScreenPos(start + new Vector2(controls, mid - 16 * G));
-            if (IconButton("展开", FontAwesomeIcon.Expand, "返回主窗口", 32)) RequestOpen();
+            if (IconButton("展开", FontAwesomeIcon.Expand, "返回主窗口", 32)) pendingSwitchToMain = true;
         }
         else
         {
-            ImGui.SetCursorScreenPos(start + new Vector2(width - 132 * G, mid - ImGui.GetFrameHeight() / 2));
-            ImGui.SetNextItemWidth(118 * G);
-            var checking = !anchored && collectionQuery != null;
-            ImGui.BeginDisabled(checking);
-            var changed = Combo("##播放模式", ref modeIndex, PlaybackModes, highlight: true);
-            ImGui.EndDisabled();
-            if (changed)
-            {
-                if (modeIndex == 0) DeactivateAnchoredMode("已恢复本地预听。");
-                else TryEnableAnchoredFromQueue(snapshot.Current);
-            }
-            else Hint(checking ? "正在核对当前角色的配置集…" : "锚定替换会停止预听，切歌时自动替换、重绘并触发动作。歌曲结束后需手动切歌。");
+            var fade = mainContentFade.Current;
+            if (fade < 0.999f) ImGui.PushStyleVar(ImGuiStyleVar.Alpha, ImGui.GetStyle().Alpha * fade);
+            DrawModeSelectors(snapshot, start, width, mid);
+            if (fade < 0.999f) ImGui.PopStyleVar();
         }
     }
 }

@@ -114,7 +114,9 @@ internal sealed class HonorificTitles : IDisposable
                     lyrics.Select(null, null);
                 else
                 {
-                    config.LyricFiles.TryGetValue(song.Track?.LyricKey ?? song.File!, out var binding);
+                    var bindingKey = song.Track != null ? config.BindingKey(song.Track) : song.File!;
+                    if (!config.LyricFiles.TryGetValue(bindingKey, out var binding) && config.CommonLyricFile.Length > 0)
+                        binding = config.CommonLyricFile;
                     lyrics.Select(song.File, binding, song.Track);
                 }
                 current = key;

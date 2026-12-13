@@ -3,9 +3,9 @@
   "Name": "DJstudio",
   "InternalName": "DJstudio",
   "Punchline": "本地曲库、联网搜歌、歌词称号与 Penumbra 动作音乐。",
-  "Description": "输入 /djstudio 打开。按文件夹浏览本地曲库，联网搜歌或导入网易云公开专辑和歌单。主窗口和迷你播放器均可查看封面和播放进度。支持自定义音源、最近播放缓存和授权下载。可通过 Penumbra 替换动作音乐，通过 Honorific 同步歌名和歌词。内置音频编解码，无需安装 FFmpeg。",
+  "Description": "输入 /djstudio 打开。按文件夹浏览本地曲库，联网搜歌或导入网易云公开专辑和歌单。主窗口和迷你播放器支持查看封面、调整预听进度和切歌。播放队列支持拖动排序、自动去重和四种播放顺序。可通过 Penumbra 替换动作音乐，通过 Honorific 同步歌词，或通过 Lightless 向 Pulsar 用户分享已获授权的音乐。支持本机 foobar2000 的 Beefweb、自定义音源、最近播放缓存和授权下载。内置音频编解码，无需安装 FFmpeg。",
   "RepoUrl": "https://github.com/MWangLF/DJstudio",
   "ApplicableVersion": "any",
   "DalamudApiLevel": 15,
-  "Tags": ["audio", "music", "penumbra", "scd", "honorific"]
+  "Tags": ["audio", "music", "penumbra", "scd", "honorific", "pulsar", "beefweb"]
 }

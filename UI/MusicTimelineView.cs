@@ -7,9 +7,9 @@ namespace DJstudio.UI;
 
 internal static class MusicTimelineView
 {
-    private static string Clock(double? value) => value is double t ? $"{(int)(t / 60):00}:{(int)(t % 60):00}" : "--:--";
+    internal static string Clock(double? value) => value is double t ? $"{(int)(t / 60):00}:{(int)(t % 60):00}" : "--:--";
 
-    internal static void Draw(float width, MusicTimeline? game, double? seconds, double? duration, string status, bool compact)
+    internal static double? Draw(float width, MusicTimeline? game, double? seconds, double? duration, string status, bool compact, string? seekId, float detailAlpha = 1f)
     {
         var origin = ImGui.GetCursorScreenPos();
         var draw = ImGui.GetWindowDrawList();
@@ -19,16 +19,28 @@ internal static class MusicTimelineView
         var clockWidth = ImGui.CalcTextSize(clock).X + 2 * G;
         var clockPoint = origin + new Vector2(width - clockWidth, compact ? 10 * G : 11 * G);
         var loop = game?.Timing?.LoopEnd != null;
-        var valid = total > 0 && pos.HasValue && double.IsFinite(pos.Value);
-        if (!compact)
-            Label(origin + new Vector2(0, 11 * G), width - clockWidth - 5 * G, loop ? "循环" : status, Muted);
+        var valid = total > 0 && double.IsFinite(total.Value) && pos.HasValue && double.IsFinite(pos.Value);
+        if (!compact && detailAlpha > 0.01f)
+            Label(origin + new Vector2(0, 11 * G), width - clockWidth - 5 * G, loop ? "循环" : status, WithAlpha(Muted, detailAlpha));
         if (!compact || valid) Label(clockPoint, clockWidth, clock, Ink);
         else Label(origin + new Vector2(0, 10 * G), width, status, Muted);
         var length = compact ? width - clockWidth - 10 * G : width;
         var y = origin.Y + (compact ? 10 : 31) * G;
+        var interactive = seekId != null && game == null && valid && length > 8 * G;
+        double? target = null;
+        if (interactive)
+        {
+            ImGui.SetCursorScreenPos(new(origin.X, y - 9 * G));
+            ImGui.InvisibleButton("##seek" + seekId, new Vector2(length, 18 * G));
+            var hover = Math.Clamp((ImGui.GetMousePos().X - origin.X) / length, 0, 1) * total!.Value;
+            if ((ImGui.IsItemActive() || ImGui.IsItemHovered()) && !AnyComboVisible && !IsContextMenuOpen)
+                ShowTooltip($"跳转到 {Clock(hover)} · {status}");
+            if (ImGui.IsItemActive()) pos = hover;
+            if (ImGui.IsItemDeactivated() && ImGui.IsMouseReleased(ImGuiMouseButton.Left)) target = hover;
+        }
         var h = 2 * G;
         var fill = ImGui.GetColorU32(Accent);
-        var muted = ImGui.GetColorU32(Muted);
+        var muted = ImGui.GetColorU32(WithAlpha(Muted, detailAlpha));
         float X(double t) => origin.X + length * (float)Math.Clamp(t / total!.Value, 0, 1);
         if (length > 8 * G && (valid || !compact))
         {
@@ -38,10 +50,10 @@ internal static class MusicTimelineView
                 var cursor = X(pos!.Value);
                 draw.AddRectFilled(new(origin.X, y - h), new(cursor, y + h), fill, h);
                 draw.AddRectFilled(new(cursor - G, y - 5 * G), new(cursor + G, y + 5 * G), ImGui.GetColorU32(Ink), G);
-                if (!compact)
+                if (!compact && detailAlpha > 0.01f)
                 {
                     if (game?.Timing is { LoopStart: double a, LoopEnd: double b } && b > a)
-                        draw.AddLine(new(X(a), y - 5 * G), new(X(b), y - 5 * G), fill);
+                        draw.AddLine(new(X(a), y - 5 * G), new(X(b), y - 5 * G), ImGui.GetColorU32(WithAlpha(Accent, detailAlpha)));
                     var label = ImGui.CalcTextSize(Clock(total)).X;
                     var minStep = Math.Max(1, (label + 28 * G) / length * total!.Value);
                     double step = Math.Ceiling(minStep);
@@ -60,21 +72,22 @@ internal static class MusicTimelineView
                 }
             }
         }
+        if (interactive) return target;
         ImGui.Dummy(new Vector2(width, (compact ? 20 : 62) * G));
-        if (ImGui.IsItemHovered() && game is { } track)
+        if (ImGui.IsItemHovered() && game is { } track && !AnyComboVisible && !IsContextMenuOpen)
         {
-            BeginHint();
-            ImGui.TextUnformatted($"角色音乐 · {track.Title}");
+            var lines = new List<string> { $"角色音乐 · {track.Title}" };
             if (track.Timing is { } timing)
             {
-                ImGui.TextUnformatted($"游戏播放位置  {track.Position:F3} 秒 · Audio {timing.AudioIndex}");
-                if (loop) ImGui.TextUnformatted($"循环区间  {timing.LoopStart:F3} – {timing.LoopEnd:F3} 秒");
+                lines.Add($"游戏播放位置  {track.Position:F3} 秒 · Audio {timing.AudioIndex}");
+                if (loop) lines.Add($"循环区间  {timing.LoopStart:F3} – {timing.LoopEnd:F3} 秒");
             }
-            else ImGui.TextUnformatted("无法确定音轨或时长");
-            if (track.CuePath != null) ImGui.TextUnformatted($"{track.CuePath} · Sound {track.SoundIndex}");
-            if (track.CueFrame.HasValue) ImGui.TextUnformatted($"动作声音事件  第 {track.CueFrame} 帧");
-            EndHint();
+            else lines.Add("无法确定音轨或时长");
+            if (track.CuePath != null) lines.Add($"{track.CuePath} · Sound {track.SoundIndex}");
+            if (track.CueFrame.HasValue) lines.Add($"动作声音事件  第 {track.CueFrame} 帧");
+            ShowTooltip(string.Join('\n', lines));
         }
         else Hint(status);
+        return null;
     }
 }

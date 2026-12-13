@@ -38,6 +38,8 @@ internal static class MusicDownloadTests
         Require(local.ImportFile(personal).Title == "My song [128-ABCDEF]", "keep ordinary brackets");
 
         var calls = server.Calls;
+        await CheckReuse(folder, song, path);
+        Require(server.Calls == calls && cache.Recent.Count == 0, "offline download lookup has no provider or cache effects");
         await Expect<IOException>(() => Save(song));
         Require(server.Calls == calls, "repeat refused before requesting audio");
         File.Delete(path);
@@ -61,8 +63,12 @@ internal static class MusicDownloadTests
             File.ReadAllText(Path.ChangeExtension(cached, ".lrc")) == Lyrics && File.Exists(Path.ChangeExtension(cached, ".png")),
             "cache hit works after temporary links are removed");
         var requests = server.AudioCalls;
-        var quality = await Save(song with { Online = song.Online! with { Bitrate = 320 } });
-        var other = await Save(song with { Id = "another" });
+        var high = song with { Online = song.Online! with { Bitrate = 320 } };
+        var another = song with { Id = "another" };
+        var quality = await Save(high);
+        var other = await Save(another);
+        Require(MusicDownload.FindExisting(high, folder) == quality && MusicDownload.FindExisting(another, folder) == other &&
+            MusicDownload.FindExisting(song, folder) == path, "same display title resolves by quality and recording");
         Require(quality != path && other != path && quality != other && server.AudioCalls == requests + 2 &&
             cache.Recent.Single().Track == song.ForStorage(), "quality and ID separation without eviction");
 
@@ -74,7 +80,8 @@ internal static class MusicDownloadTests
 
         var gd = new Track(OnlineSource.BuiltInId, "7", "Demo", "", new OnlineSong("mock", 128, "7"));
         var builtIn = await Save(gd);
-        Require(Path.GetDirectoryName(builtIn) == MusicStorage.DownloadDirectory(folder, true), "built-in directory");
+        Require(Path.GetDirectoryName(builtIn) == MusicStorage.DownloadDirectory(folder, true) &&
+            MusicDownload.FindExisting(gd, folder) == builtIn, "built-in download and reuse directory");
         foreach (var status in new[] { HttpStatusCode.Forbidden, HttpStatusCode.TooManyRequests })
         {
             server.Refusal = status;
@@ -106,8 +113,10 @@ internal static class MusicDownloadTests
         foreach (var (extension, data) in Formats())
         {
             server.Audio = data;
-            var file = await Save(song with { Id = extension });
-            Require(file.EndsWith(extension) && File.ReadAllBytes(file).SequenceEqual(data) &&
+            var recording = song with { Id = extension };
+            var file = await Save(recording);
+            Require(MusicDownload.FindExisting(recording, folder) == file &&
+                file.EndsWith(extension) && File.ReadAllBytes(file).SequenceEqual(data) &&
                 File.ReadAllText(Path.ChangeExtension(file, ".lrc")) == Lyrics, "original format and optional image failure " + extension);
         }
         server.Audio = "error page"u8.ToArray();
@@ -135,7 +144,74 @@ internal static class MusicDownloadTests
         foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
             Require(!file.EndsWith(".tmp") && !file.Contains("never-log-this") && !Encoding.UTF8.GetString(File.ReadAllBytes(file)).Contains("never-log-this"),
                 "no staging residue or signed URLs");
-        Console.WriteLine("PASS: single-song download, original formats, naming, sidecars, cache, conflicts and cancellation");
+        Console.WriteLine("PASS: single-song download, offline reuse, link and format checks, sidecars, cache, conflicts and cancellation");
+    }
+
+    private static async Task CheckReuse(string folder, Track song, string path)
+    {
+        var stored = song.ForStorage() with { Title = "新版曲名", Detail = "新版歌手" };
+        Require(MusicDownload.FindExisting(stored, MusicStorage.Root(folder)) == path,
+            "renamed metadata, stripped temporary URLs and directly selected DJstudio root");
+        foreach (var wrong in new[]
+        {
+            song with { Online = null }, song with { Id = "" }, song with { Id = "different" },
+            song with { SourceId = "other" }, song with { Online = song.Online! with { Platform = "other" } },
+            song with { Online = song.Online! with { Bitrate = 320 } },
+        }) Require(MusicDownload.FindExisting(wrong, folder) == null, "no cross-recording or quality fallback");
+        await Expect<OperationCanceledException>(() => Task.FromResult(MusicDownload.FindExisting(song, folder, new(true))));
+        foreach (var invalid in new[] { "relative", @"\\server\share", @"\\?\C:\music" })
+            await Expect<IOException>(() => Task.FromResult(MusicDownload.FindExisting(song, invalid)));
+
+        var probe = Path.Combine(folder, "probe");
+        string? Find() => MusicDownload.FindExisting(song, probe);
+        Require(Find() == null && !Directory.Exists(probe), "a lookup creates no storage before confirmation");
+        MusicStorage.EnsureDirectory(probe, false);
+        MusicStorage.EnsureDirectory(probe, true);
+        var directory = MusicStorage.DownloadDirectory(probe, false);
+        var name = Path.GetFileName(path);
+        var candidate = Path.Combine(directory, name);
+        File.Copy(path, Path.Combine(MusicStorage.DownloadDirectory(probe, true), name));
+        File.Copy(path, Path.Combine(Directory.CreateDirectory(Path.Combine(directory, "nested")).FullName, name));
+        File.Copy(path, Path.ChangeExtension(candidate, ".txt"));
+        File.Copy(path, Path.ChangeExtension(candidate, ".wav"));
+        File.Copy(path, Path.Combine(directory, name.Replace("]", "] extra")));
+        Require(Find() == null, "only direct files in the source directory with exact suffix and matching audio format");
+        foreach (var invalid in new byte[][] { [], "<html>not audio</html>"u8.ToArray(), Mp3[..40], "ID3\x03\0\0\0\0\0\x7f"u8.ToArray() })
+        {
+            File.WriteAllBytes(candidate, invalid);
+            Require(Find() == null, "reject empty, disguised and truncated audio");
+        }
+        File.Delete(candidate);
+        var largeM4a = Path.ChangeExtension(candidate, ".m4a");
+        File.WriteAllBytes(largeM4a, [0, 0, 0, 12, .. "ftypM4A "u8, .. "mdat"u8, .. new byte[160000], .. "soun"u8]);
+        Require(Find() == largeM4a, "M4A handler in trailing metadata");
+        File.Delete(largeM4a);
+        if (OperatingSystem.IsWindows())
+        {
+            File.Copy(path, Path.Combine(probe, "target"));
+            await MakeLink(probe, "/H link target");
+            File.Move(Path.Combine(probe, "link"), candidate);
+        }
+        else File.CreateSymbolicLink(candidate, path);
+        try { Require(Find() == null, "reject linked audio"); }
+        finally { File.Delete(candidate); }
+
+        File.WriteAllBytes(candidate, [.. "ID3"u8, 3, 0, 0, 0, 4, 0, 0, .. new byte[65536], .. Mp3]);
+        Require(Find() == candidate, "skip large ID3 tags and ignore other invalid candidates");
+        var alias = Path.Combine(folder, "alias");
+        if (OperatingSystem.IsWindows()) await MakeLink(folder, "/J alias probe");
+        else Directory.CreateSymbolicLink(alias, probe);
+        try { await Expect<IOException>(() => Task.FromResult(MusicDownload.FindExisting(song, alias))); }
+        finally { Directory.Delete(alias); }
+    }
+
+    private static async Task MakeLink(string directory, string arguments)
+    {
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+            Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c mklink " + arguments)
+            { WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true })!;
+        await process.WaitForExitAsync();
+        Require(process.ExitCode == 0, "create linked test fixture");
     }
 
     private static (string, byte[])[] Formats() =>

@@ -1,7 +1,9 @@
+using System.Security.Cryptography;
 using Dalamud.Plugin.Services;
 using DJstudio.Core.Audio;
 using DJstudio.Core.Mods;
 using DJstudio.Core.Sources;
+using DJstudio.Game;
 using DJstudio.Penumbra;
 using Lumina.Data;
 
@@ -73,9 +75,69 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
     private volatile PublishedMusic? lastPublished;
     internal PublishedMusic? LastPublished { get => lastPublished; init => lastPublished = value; }
 
+    private sealed record Encoded(byte[] Bytes, ScdAudioInfo Audio, Func<CancellationToken, Task>? Remember);
+
+    private readonly record struct SourceVersion(OnlineProvider? Provider, string? Hash);
+
+    private async Task<SourceVersion> VersionAsync(Track track, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        // ConfigureOnline replaces immutable provider instances. Re-resolving also rejects disabled sources.
+        if (track.Online != null) return new(sources.Online(track.SourceId), null);
+        // Reopen through the library to respect removals and detect even same-size, same-timestamp edits.
+        await using var stream = await sources.OpenAudioAsync(track, token).ConfigureAwait(false);
+        return new(null, Convert.ToHexString(await SHA256.HashDataAsync(stream, token).ConfigureAwait(false)));
+    }
+
+    private sealed class Prepared(AnchoredBinding binding, Track track, SourceVersion version, Encoded encoded) : IDisposable
+    {
+        private Encoded? payload = encoded;
+        public Encoded? Take(AnchoredBinding expected, Track song, SourceVersion current)
+        {
+            var value = Interlocked.Exchange(ref payload, null);
+            return binding == expected && track == song && version == current ? value : null;
+        }
+        public void Dispose() => Interlocked.Exchange(ref payload, null);
+    }
+
+    internal async Task<object> PrepareAsync(AnchoredBinding binding, Track track, CancellationToken token)
+    {
+        var version = await VersionAsync(track, token).ConfigureAwait(false);
+        var encoded = await EncodeAsync(track, binding.ScdPath, binding.AudioIndex,
+            binding.SoundOptions, true, token).ConfigureAwait(false);
+        return new Prepared(binding, track, version, encoded);
+    }
+
+    internal async Task<(PublishedMusic Published, Func<CancellationToken, Task>? Remember)> PublishAnchoredAsync(
+        Track track, AnchoredBinding binding, ActorSnapshot actor, object? prepared, byte[]? timeline, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var encoded = (prepared as Prepared)?.Take(binding, track, await VersionAsync(track, token).ConfigureAwait(false));
+        encoded ??= await EncodeAsync(track, binding.ScdPath, binding.AudioIndex,
+            binding.SoundOptions, true, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        var file = await publisher.PublishAsync(binding.ScdPath, encoded.Bytes, binding.CollectionId, actor.ObjectId,
+            actor.ObjectIndex, actor.Address, token, binding.TimelinePath, timeline).ConfigureAwait(false);
+        var published = new PublishedMusic(file, binding.AudioIndex, track);
+        lastPublished = published;
+        return (published, encoded.Remember);
+    }
+
     private async Task<ScdAudioInfo> PublishCoreAsync(Track track, string path, int audioIndex,
         ScdSoundOptions? soundOptions, Func<byte[], CancellationToken, Task<string>> publish, CancellationToken cancellationToken)
     {
+        var encoded = await EncodeAsync(track, path, audioIndex, soundOptions, false, cancellationToken).ConfigureAwait(false);
+        var file = await publish(encoded.Bytes, cancellationToken).ConfigureAwait(false);
+        lastPublished = new PublishedMusic(file, audioIndex, track);
+        return encoded.Audio;
+    }
+
+    private async Task<Encoded> EncodeAsync(Track track, string path, int audioIndex,
+        ScdSoundOptions? soundOptions, bool deferCache, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Func<CancellationToken, Task>? remember = null;
+        Action<Func<CancellationToken, Task>>? onDecoded = deferCache ? update => remember = update : null;
         var (template, _) = await TryReadTemplateAsync(path, cancellationToken).ConfigureAwait(false);
         var metadata = template is not null ? ScdFile.TryReadMetadata(template) : null;
         var transcoder = new AudioTranscoder();
@@ -88,7 +150,7 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
             audio = ScdFile.Inspect(template, audioIndex);
             var encoded = await sources.DecodeAsync(track, input => audio.Codec == ScdCodec.MsAdpcm
                 ? transcoder.EncodeAdpcmAsync(input, audio, cancellationToken)
-                : transcoder.EncodeVorbisAsync(input, audio.Channels, audio.SampleRate, cancellationToken), cancellationToken).ConfigureAwait(false);
+                : transcoder.EncodeVorbisAsync(input, audio.Channels, audio.SampleRate, cancellationToken), cancellationToken, onDecoded).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             scd = audio.Codec == ScdCodec.MsAdpcm
                 ? ScdFile.ReplaceAdpcm(template, audioIndex, encoded, soundOptions)
@@ -100,16 +162,15 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
                 throw new InvalidOperationException("单音轨或新建自定义 SCD 路径仅支持 Audio 索引 0。");
             audio = StandardVorbisAudio;
             var ogg = await sources.DecodeAsync(track, input =>
-                transcoder.EncodeVorbisAsync(input, audio.Channels, audio.SampleRate, cancellationToken), cancellationToken).ConfigureAwait(false);
+                transcoder.EncodeVorbisAsync(input, audio.Channels, audio.SampleRate, cancellationToken), cancellationToken, onDecoded).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             var defaultBus = metadata?.BusNumber ?? (byte)16;
             var defaultVolume = metadata?.Volume ?? 0.75f;
             scd = ScdFile.CreateVorbis(ogg, soundOptions, defaultBus, defaultVolume);
         }
 
-        var file = await publish(scd, cancellationToken).ConfigureAwait(false);
-        lastPublished = new PublishedMusic(file, audioIndex, track);
-        return audio;
+        cancellationToken.ThrowIfCancellationRequested();
+        return new Encoded(scd, audio, remember);
     }
 
     private async Task<(byte[]? Bytes, string SourceLabel)> TryReadTemplateAsync(string path, CancellationToken cancellationToken)

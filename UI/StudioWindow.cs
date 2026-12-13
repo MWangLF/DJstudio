@@ -83,14 +83,16 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private float scdVolume;
     private bool requestedCollection;
     private bool showCache;
+    private readonly Dictionary<string, CollapsibleSectionAnimation> sections = new(StringComparer.Ordinal);
     private readonly AlbumCover cover;
     public Window Mini { get; }
+    public Window Transition { get; }
     private int openRequested;
     private bool focusOnOpen;
 
     public StudioWindow(Configuration config, Action save, LocalTrackSource local, TrackSources sources, MusicHttp http, PlaybackQueue playback,
         ActionSoundCatalog actions, ActionReplacement replacement, PenumbraPublisher penumbra, AnchoredAction anchoredAction,
-        CharacterMusic music, HonorificTitles titles, IPluginLog log, EmotePicker emotePicker, ModPathPicker modPaths, AlbumCover cover, CancellationToken lifetime) : base("DJstudio")
+        CharacterMusic music, HonorificTitles titles, PulsarSender pulsar, IPluginLog log, EmotePicker emotePicker, ModPathPicker modPaths, AlbumCover cover, CancellationToken lifetime) : base("DJstudio")
     {
         this.config = config;
         this.save = save;
@@ -126,14 +128,18 @@ internal sealed partial class StudioWindow : Window, IDisposable
         audioIndex = config.AudioIndex;
         actionId = config.ActionId;
         emote = config.Emote;
-        scdLoop = config.ScdLoop;
+        this.pulsar = pulsar;
+        scdLoop = config.PlaybackOrder.HasValue ? config.PlaybackOrder == PlayOrder.RepeatOne : config.ScdLoop;
         scdAudioType = Math.Clamp(config.ScdAudioType, 0, AudioTypeLabels.Length - 1);
         scdOverrideVolume = config.ScdOverrideVolume;
         scdVolume = Math.Clamp(config.ScdVolume <= 0 ? 1.0f : config.ScdVolume, 0.1f, 2.0f);
         this.cover = cover;
+        mainContentFade.Snap(1f);
         Mini = new MiniWindow(this);
+        Transition = new TransitionWindow(this);
         Flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
-        AllowClickthrough = AllowPinning = false;
+        AllowClickthrough = AllowPinning = AllowBackgroundBlur = false;
+        DisableFadeInFadeOut = true;
         SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(848, 508), MaximumSize = new Vector2(float.MaxValue) };
         Size = new Vector2(888, 570);
         SizeCondition = ImGuiCond.FirstUseEver;
@@ -143,7 +149,79 @@ internal sealed partial class StudioWindow : Window, IDisposable
 
     public void Poll()
     {
-        if (!IsOpen && !Mini.IsOpen) cover.Reset();
+        var dt = Math.Clamp(ImGui.GetIO().DeltaTime, 0f, 0.05f);
+        var open = Interlocked.Exchange(ref openRequested, 0) != 0;
+        if (Interlocked.Exchange(ref penumbraDirectoryRequested, null) is { } requestedDirectory)
+        {
+            open = true;
+            currentPage = Page.Actions;
+            penumbraDirectoryToBrowse = requestedDirectory;
+        }
+        if (pendingSwitchToMain)
+        {
+            pendingSwitchToMain = false;
+            SwitchToMain();
+        }
+        if (open)
+        {
+            if (Mini.IsOpen || closingToMini || modeTransition.Active && modeTransition.Destination == WindowModeTransition.Target.Mini)
+                SwitchToMain();
+            else if (!(modeTransition.Active && modeTransition.Destination == WindowModeTransition.Target.Main))
+            {
+                closingToMini = false;
+                mainContentFade.Snap(1f);
+                DisableWindowSounds = false;
+                Transition.IsOpen = false;
+                Mini.IsOpen = false;
+                IsOpen = true;
+                focusOnOpen = true;
+                // A saved binding can be activated from any page, before DrawActions has run.
+                if (config.CollectionId != Guid.Empty && collectionQuery == null && collection?.Id != config.CollectionId)
+                    RefreshCollection();
+            }
+        }
+        if (closingToMini)
+        {
+            var a = mainContentFade.Step(0f, dt, MainContentFadeOutDuration);
+            if (!IsOpen || mainContentFade.Settled || a <= 0.01f)
+            {
+                closingToMini = false;
+                mainContentFade.Snap(0f);
+                BeginMiniMorph();
+            }
+        }
+        else if (IsOpen && !mainContentFade.Settled)
+        {
+            mainContentFade.Step(1f, dt, MainContentFadeInDuration);
+        }
+        if (modeTransition.Active && modeTransition.Step(dt))
+        {
+            Transition.IsOpen = false;
+            if (modeTransition.CompletedTarget == WindowModeTransition.Target.Mini)
+            {
+                Mini.IsOpen = true;
+                focusMini = true;
+            }
+            else if (modeTransition.CompletedTarget == WindowModeTransition.Target.Main)
+            {
+                IsOpen = true;
+                focusOnOpen = true;
+                mainContentFade.ResetFrom(0f, 1f, MainContentFadeInDuration);
+                if (config.CollectionId != Guid.Empty && collectionQuery == null && collection?.Id != config.CollectionId)
+                    RefreshCollection();
+            }
+        }
+        if (!IsOpen)
+        {
+            CancelAllCombos();
+            if (!Mini.IsOpen) CancelFloatingOverlays();
+            else OverlayAnim.CloseContextMenu();
+        }
+        else if (!closingToMini && !modeTransition.Active)
+        {
+            DisableWindowSounds = false;
+        }
+        if (!IsOpen && !Mini.IsOpen && !Transition.IsOpen && !modeTransition.Active) cover.Reset();
         online.PollCollection();
         PollDownload();
         if (replacement.LastPublished is { } last && !ReferenceEquals(savedPublication, last))
@@ -158,22 +236,6 @@ internal sealed partial class StudioWindow : Window, IDisposable
                 config.PublishedAudioIndex = last.AudioIndex;
                 Save();
             }
-        }
-        var open = Interlocked.Exchange(ref openRequested, 0) != 0;
-        if (Interlocked.Exchange(ref penumbraDirectoryRequested, null) is { } requestedDirectory)
-        {
-            open = true;
-            currentPage = Page.Actions;
-            penumbraDirectoryToBrowse = requestedDirectory;
-        }
-        if (open)
-        {
-            Mini.IsOpen = false;
-            IsOpen = true;
-            focusOnOpen = true;
-            // A saved binding can be activated from any page, before DrawActions has run.
-            if (config.CollectionId != Guid.Empty && collectionQuery == null && collection?.Id != config.CollectionId)
-                RefreshCollection();
         }
         if (import is { IsCompleted: true } importTask)
         {
@@ -259,6 +321,8 @@ internal sealed partial class StudioWindow : Window, IDisposable
 
     public void Dispose()
     {
+        CancelAllCombos(clear: true);
+        CancelFloatingOverlays(clear: true);
         cover.Reset();
         CancelDownload();
         online.Dispose();
@@ -283,7 +347,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
         ImGui.SameLine();
         if (ImGui.SmallButton("重新选歌")) currentPage = lastLibrary;
         ImGui.Separator();
-        ImGui.TextColored(Highlight, effectiveTrack?.Title ?? "请从曲库选歌并点击「用于动作」");
+        ImGui.TextColored(Highlight, effectiveTrack?.Title ?? "请右键歌曲选择「用于动作」");
         if (effectiveTrack?.Online != null)
             ImGui.TextWrapped("将写入自管模组，请确认音源和权利人允许此用途。");
 
@@ -309,8 +373,9 @@ internal sealed partial class StudioWindow : Window, IDisposable
             ImGui.TextDisabled($"{(customTimelinePath.Length > 0 ? "新建" : "模板")} · {Path.GetFileName(scdPath)} · 音轨 {audioIndex}");
             Hint(scdPath);
         }
-        if (candidates.Count > 0 && ImGui.CollapsingHeader($"音效候选  {candidates.Count}###candidates",
-            scdPath.Length == 0 ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None)) DrawCandidates();
+        if (candidates.Count > 0)
+            DrawAnimatedSection("action_candidates", $"音效候选  {candidates.Count}###candidates", DrawCandidates,
+                headerFlags: scdPath.Length == 0 ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None);
         ImGui.EndDisabled();
 
         ImGui.AlignTextToFramePadding();
@@ -330,11 +395,11 @@ internal sealed partial class StudioWindow : Window, IDisposable
                 actionStatus = "已选定当前角色的配置集。";
             }
         }
-        if (ImGui.CollapsingHeader("音频设置"))
+        DrawAnimatedSection("action_audio", "音频设置", () =>
         {
-            ImGui.Checkbox("循环播放", ref scdLoop);
-            ImGui.SetNextItemWidth(-95 * G);
-            Combo("音频类型", ref scdAudioType, AudioTypeLabels);
+            if (ImGui.Checkbox("循环播放", ref scdLoop)) SetPlaybackOrder(scdLoop ? PlayOrder.RepeatOne : PlayOrder.Sequential);
+            Hint("与播放器的单曲循环联动。切换循环时会重新应用正在播放的锚定曲目。");
+            Combo("音频类型", ref scdAudioType, AudioTypeLabels, MathF.Max(1f, ImGui.GetContentRegionAvail().X - 95 * G));
             ImGui.Checkbox("覆盖音量", ref scdOverrideVolume);
             if (scdOverrideVolume)
             {
@@ -342,9 +407,9 @@ internal sealed partial class StudioWindow : Window, IDisposable
                 ImGui.SetNextItemWidth(-1);
                 ImGui.SliderFloat("##scdVolume", ref scdVolume, 0.1f, 2.0f, "%.2fx");
             }
-        }
+        });
         ImGui.BeginDisabled(discovery != null || inspection != null);
-        if (ImGui.CollapsingHeader("高级设置 · 动作 ID、SCD 路径与音轨"))
+        DrawAnimatedSection("action_advanced", "高级设置 · 动作 ID、SCD 路径与音轨", () =>
         {
             var changed = ImGui.Checkbox("表情 ID", ref emote);
             ImGui.SameLine();
@@ -368,7 +433,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
             ImGui.BeginDisabled(!HasTemplate());
             if (ImGui.Button("检查模板")) InspectTemplate();
             ImGui.EndDisabled();
-        }
+        });
         ImGui.EndDisabled();
         ImGui.Spacing();
         var assigned = validCollection && collection?.Id == config.CollectionId;
@@ -515,26 +580,71 @@ internal sealed partial class StudioWindow : Window, IDisposable
         Save();
     }
 
+    private bool DrawAnimatedSection(string id, string label, Action drawContent, bool? forceOpen = null, bool scrollToHeader = false,
+        ImGuiTreeNodeFlags headerFlags = ImGuiTreeNodeFlags.None)
+    {
+        if (forceOpen.HasValue) ImGui.SetNextItemOpen(forceOpen.Value);
+        var open = ImGui.CollapsingHeader(label, headerFlags);
+        if (scrollToHeader) ImGui.SetScrollHereY(0f);
+        if (!sections.TryGetValue(id, out var anim)) sections[id] = anim = new CollapsibleSectionAnimation();
+        var mode = anim.Step(open, dragDt);
+        if (mode == SectionRenderMode.Hidden) return false;
+        var spacingY = ImGui.GetStyle().ItemSpacing.Y;
+        if (mode == SectionRenderMode.Expanded)
+        {
+            var startY = ImGui.GetCursorPosY();
+            drawContent();
+            anim.RecordHeight(ImGui.GetCursorPosY() - startY - spacingY);
+            return true;
+        }
+        var height = anim.VisibleHeight;
+        var prevAlpha = ImGui.GetStyle().Alpha;
+        // Push Alpha first, then zero WindowPadding so only the clipping child has no extra inset.
+        ImGui.PushStyleVar(ImGuiStyleVar.Alpha, prevAlpha * anim.ContentAlpha);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        var flags = ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse |
+                    ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoNav;
+        if (!open) flags |= ImGuiWindowFlags.NoInputs;
+        var shown = ImGui.BeginChild($"##anim_sec_{id}", new Vector2(0, height), false, flags);
+        ImGui.PopStyleVar();
+        if (shown)
+        {
+            var startY = ImGui.GetCursorPosY();
+            drawContent();
+            if (open) anim.RecordHeight(ImGui.GetCursorPosY() - startY - spacingY);
+        }
+        ImGui.EndChild();
+        ImGui.PopStyleVar();
+        return open;
+    }
+
     private void DrawSettings()
     {
-        if (showCache) ImGui.SetNextItemOpen(false);
+        ImGui.Separator();
+        bool? openSources = showSourceEditor ? true : showCache ? false : null;
         if (showSourceEditor)
         {
-            ImGui.SetNextItemOpen(true);
             ImGui.SetScrollY(0);
             showSourceEditor = false;
         }
-        if (ImGui.CollapsingHeader("联网音源管理"))
-            sourceEditor.Draw();
+        DrawAnimatedSection("settings_sources", "联网音源管理", () => sourceEditor.Draw(), openSources);
+
+        bool? openCache = showCache ? true : null;
         if (showCache)
         {
-            ImGui.SetNextItemOpen(true);
             ImGui.SetScrollY(0);
             showCache = false;
         }
-        if (ImGui.CollapsingHeader("DJstudio 文件夹 · 缓存与下载")) DrawCache();
-        if (ImGui.CollapsingHeader("音频转换"))
-            ImGui.TextWrapped("内置音频编解码，无需 FFmpeg。支持 MP3、OGG Vorbis、WAV、AIFF，以及系统支持的 FLAC / M4A / AAC / WMA。输出 48 kHz Vorbis 或模板原生 MS ADPCM。");
+        DrawAnimatedSection("settings_cache", "DJstudio 文件夹 · 缓存与下载", DrawCache, openCache);
+
+        DrawAnimatedSection("settings_audio", "音频转换", () =>
+            ImGui.TextWrapped("内置音频编解码，无需 FFmpeg。支持 MP3、OGG Vorbis、WAV、AIFF，以及系统支持的 FLAC / M4A / AAC / WMA。输出 48 kHz Vorbis 或模板原生 MS ADPCM。"));
+
+        var scrollPulsar = showPulsarSettings;
+        bool? openPulsar = showPulsarSettings ? true : null;
+        showPulsarSettings = false;
+        DrawAnimatedSection("settings_pulsar", "Pulsar 设置", DrawPulsarSettings, openPulsar, scrollToHeader: scrollPulsar);
+
         if (settingsStatus.Length != 0) ImGui.TextWrapped(settingsStatus);
     }
 
@@ -550,8 +660,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
             Save();
         }
         var mode = (int)config.TitleMode;
-        ImGui.SetNextItemWidth(200);
-        if (Combo("显示内容", ref mode, TitleModes))
+        if (Combo("显示内容", ref mode, TitleModes, 200f))
         {
             config.TitleMode = (Core.Lyrics.CaptionMode)mode;
             Save();
@@ -574,6 +683,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
             Save();
         }
         ImGui.TextDisabled("仅临时修改本机角色称号。其他同步插件可能将称号分享给他人。");
+        DrawLyricBindings();
         if (enabled)
         {
             ImGui.TextUnformatted($"预览 · {titles.Preview ?? "—"}");
@@ -636,26 +746,16 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private void ActivateAnchoredMode(AnchoredBinding binding)
     {
         activeAnchored = binding;
-        playback.EnableAnchored(
-            async (track, reportStatus, token) =>
-            {
-                var steps = new AnchoredPlaybackSteps(
-                    binding,
-                    anchoredAction,
-                    replacement,
-                    penumbra,
-                    log);
-                var result = await AnchoredPipeline.RunAsync(track, steps, reportStatus, token).ConfigureAwait(false);
-                return steps.TriggeredAction
-                    ? result
-                    : $"已替换并重绘 · {track.Title}（未绑定动作 ID，请手动使用对应动作）";
-            },
+        pulsar.End();
+        if (scdLoop) playback.SetOrder(PlayOrder.RepeatOne);
+        playback.EnableAnchored(new AnchoredSession(binding, anchoredAction, replacement, penumbra, log, music),
             token => penumbra.DisableAsync(binding.CollectionId, token));
     }
 
     private void DeactivateAnchoredMode(string message)
     {
         activeAnchored = null;
+        pulsar.End();
         playback.DisableAnchored();
         queueStatus = message;
     }
@@ -791,7 +891,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private void RefreshTracks()
     {
         var matches = local.SearchAsync(filter.Trim(), lifetime).GetAwaiter().GetResult();
-        tracks = libraryFolders.Filter(matches, folderIndex);
+        tracks = OrderedLibrary(matches);
         page = 0;
         resetLibraryScroll = true;
         revealSelection = false;

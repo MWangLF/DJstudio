@@ -22,6 +22,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly WindowSystem windows = new("DJstudio");
     private readonly StudioWindow window;
     private readonly PlaybackQueue playback;
+    private readonly PulsarSender pulsar;
     private readonly MusicHttp musicHttp = new();
     private readonly TrackSources sources;
     private readonly PenumbraBrowse browse;
@@ -48,6 +49,8 @@ public sealed class Plugin : IDalamudPlugin
         _ = sources.Cache.ConfigureAsync(config.MusicCacheFolder, config.MusicCacheLimit);
         var audio = new LocalPlayback(sources, Path.Combine(pluginInterface.GetPluginConfigDirectory(), "preview"));
         playback = new PlaybackQueue(audio.OpenAsync);
+        if (config.PlaybackOrder is { } order && Enum.IsDefined(order)) playback.SetOrder(order);
+        pulsar = new PulsarSender(pluginInterface, clientState, playback);
         var publisher = new PenumbraPublisher(pluginInterface, framework, objects);
         var anchoredAction = new AnchoredAction(framework, clientState, objects, data, unlockState, targets);
         var actions = new ActionSoundCatalog(data);
@@ -63,14 +66,16 @@ public sealed class Plugin : IDalamudPlugin
         titles = new HonorificTitles(pluginInterface, objects, log, config, music, playback, sources);
         browse = new PenumbraBrowse(pluginInterface, framework, OpenPenumbraMod);
         window = new StudioWindow(config, () => pluginInterface.SavePluginConfig(config), local, sources, musicHttp, playback,
-            actions, replacement, publisher, anchoredAction, music, titles, log,
+            actions, replacement, publisher, anchoredAction, music, titles, pulsar, log,
             new EmotePicker(new EmoteCatalog(data), textures, lifetime.Token), new ModPathPicker(browse, lifetime.Token),
             new AlbumCover(sources, textures, lifetime.Token), lifetime.Token);
         windows.AddWindow(window);
         windows.AddWindow(window.Mini);
+        windows.AddWindow(window.Transition);
 
         commands.AddHandler(Command, new CommandInfo((_, _) => Open()) { HelpMessage = "打开 DJstudio。" });
         framework.Update += music.Update;
+        framework.Update += pulsar.Update;
         framework.Update += titles.Update;
         pluginInterface.UiBuilder.Draw += Draw;
         pluginInterface.UiBuilder.OpenMainUi += Open;
@@ -89,6 +94,8 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
+        framework.Update -= pulsar.Update;
+        pulsar.Dispose();
         framework.Update -= titles.Update;
         titles.Dispose();
         framework.Update -= music.Update;

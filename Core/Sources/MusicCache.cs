@@ -185,7 +185,8 @@ public sealed class MusicCache : IDisposable
     }
 
     // Serialize disk changes, but never hold the lock while waiting for a network response or decoding music.
-    internal async Task<T> UseAsync<T>(OnlineProvider source, Track track, Func<Stream, Task<T>> decode, CancellationToken token)
+    internal async Task<T> UseAsync<T>(OnlineProvider source, Track track, Func<Stream, Task<T>> decode, CancellationToken token,
+        Action<Func<CancellationToken, Task>>? deferCacheUpdate = null)
     {
         var session = current;
         if (session != null) await session.Ready.Task.WaitAsync(token).ConfigureAwait(false);
@@ -195,8 +196,37 @@ public sealed class MusicCache : IDisposable
         var result = await decode(input).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if (session != null && current == session)
-            await RememberAsync(session, source, track, key, cached == null ? input : null, token).ConfigureAwait(false);
+        {
+            if (deferCacheUpdate == null)
+                await RememberAsync(session, source, track, key, cached == null ? input : null, token).ConfigureAwait(false);
+            else
+            {
+                // A prepared song can be discarded without playing. Never keep its temporary file open.
+                ArraySegment<byte> audio = default;
+                if (cached == null && !(input is MemoryStream memory && memory.TryGetBuffer(out audio)))
+                {
+                    input.Position = 0;
+                    audio = new byte[checked((int)input.Length)];
+                    await input.ReadExactlyAsync(audio.AsMemory(), token).ConfigureAwait(false);
+                }
+                deferCacheUpdate(DeferredUpdate(session, source, track, key, audio));
+            }
+        }
         return result;
+    }
+
+    private Func<CancellationToken, Task> DeferredUpdate(Session session, OnlineProvider source, Track track,
+        string key, ArraySegment<byte> audio)
+    {
+        var used = 0;
+        return async token =>
+        {
+            if (Interlocked.Exchange(ref used, 1) != 0) return;
+            using var input = audio.Array == null ? null : new MemoryStream(audio.Array, audio.Offset, audio.Count, writable: false);
+            audio = default;
+            if (current == session)
+                await RememberAsync(session, source, track, key, input, token).ConfigureAwait(false);
+        };
     }
 
     private async Task<Stream?> ReadAsync(Session session, OnlineProvider source, Track track, string key, CancellationToken token)
@@ -227,6 +257,8 @@ public sealed class MusicCache : IDisposable
             if (current != session) return;
             CheckRoot(session);
             session.Entries.TryGetValue(key, out var old);
+            // Another playback can replace or evict a cache hit while the prepared song waits.
+            if (newAudio == null && (old?.Provider != source.CacheIdentity || old.Track.Online?.Bitrate != track.Online?.Bitrate)) return;
             var hash = old?.Hash;
             if (newAudio != null)
             {

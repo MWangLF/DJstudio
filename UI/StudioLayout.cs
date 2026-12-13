@@ -34,7 +34,19 @@ internal sealed partial class StudioWindow
         var nav = MathF.Round(138 * G);
         var queue = MathF.Round(Math.Clamp(available * .25f, 192 * G, 272 * G));
         var center = available - nav - queue;
-        DrawPanel(start + new Vector2(gap, playerY + gap), start + size - new Vector2(gap), Card);
+        var centerMin = start + new Vector2(nav + 2 * gap, gap);
+        var centerMax = centerMin + new Vector2(center, panelHeight);
+        var queueMin = start + new Vector2(size.X - gap - queue, gap);
+        var queueMax = queueMin + new Vector2(queue, panelHeight);
+        var playerMin = start + new Vector2(gap, playerY + gap);
+        var playerMax = start + size - new Vector2(gap);
+
+        BeginTrackInput(centerMin, centerMax, queueMin, queueMax, playerMin, playerMax);
+        DrawPanel(playerMin, playerMax, Card);
+        var contentAlpha = mainContentFade.Current;
+        var fadingContent = contentAlpha < 0.999f;
+        if (fadingContent) ImGui.PushStyleVar(ImGuiStyleVar.Alpha, ImGui.GetStyle().Alpha * contentAlpha);
+        if (closingToMini) ImGui.BeginDisabled();
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10, 12) * G);
         bool BeginPanel(string id, float x, float width, Vector4 color)
         {
@@ -55,7 +67,7 @@ internal sealed partial class StudioWindow
             {
                 case Page.Local: DrawLibrary(); break;
                 case Page.Online:
-                    if (online.Draw(DrawTrackActions, track =>
+                    if (online.Draw(DrawOnlineRow, track =>
                     {
                         if (track != null || selected?.Online != null) selected = track;
                         actionTrack = null;
@@ -75,8 +87,17 @@ internal sealed partial class StudioWindow
         if (BeginPanel("队列", size.X - gap - queue, queue, Panel)) DrawQueue();
         ImGui.EndChild();
         ImGui.PopStyleVar();
+        if (closingToMini) ImGui.EndDisabled();
+        if (fadingContent) ImGui.PopStyleVar();
         ImGui.SetCursorScreenPos(start + new Vector2(0, playerY));
         DrawPlayer(state, false);
+        var winMin = ImGui.GetWindowPos();
+        var winMax = winMin + ImGui.GetWindowSize();
+        lastMainRect = new RectF(winMin, winMax);
+        FinishTrackInput(winMin, winMax, centerMin, centerMax, queueMin, queueMax, playerMin, playerMax);
+        DrawDownloadPopup();
+        EndComboFrame();
+        EndFloatingOverlays(DrawTrackMenuOverlayContent, activeMenuSubHint);
     }
 
     private void DrawNavigation()
@@ -117,62 +138,136 @@ internal sealed partial class StudioWindow
         Label(pos + new Vector2(37, 18) * G, size.X - 37 * G, text, color);
     }
 
-    private void DrawQueue()
+    private void DrawQueueRow(QueueItem item, int number, float height, float offset, bool sorting, bool pinned = false)
     {
         var width = ImGui.GetContentRegionAvail().X;
+        var pos = ImGui.GetCursorScreenPos() + new Vector2(0, offset);
+        var end = pos + new Vector2(width, height);
+        var dl = ImGui.GetWindowDrawList();
+        ImGui.PushID(item.Id.ToString());
+        ImGui.InvisibleButton("曲目", new Vector2(width, height));
+        var dragged = draggingTrack && pressedTrack is { List: SongList.Queue } d && d.QueueId == item.Id;
+        if (dragged && !pinned)
+        {
+            if (!sorting)
+            {
+                dl.AddRectFilled(pos, end, ImGui.GetColorU32(WithAlpha(Accent, 0.10f)), 5 * G);
+                dl.AddRect(pos, end, ImGui.GetColorU32(WithAlpha(Highlight, 0.25f)), 5 * G);
+            }
+        }
+        else
+        {
+            if (pinned) dl.AddRectFilled(pos, end, ImGui.GetColorU32(WithAlpha(Accent, 0.15f)), 5 * G);
+            else if (!draggingTrack && ImGui.IsItemHovered()) dl.AddRectFilled(pos, end, ImGui.GetColorU32(Raised), 5 * G);
+            var padX = 5 * G;
+            var numberWidth = (number < 100 ? 26 : number < 1000 ? 34 : 44) * G;
+            var textX = padX + numberWidth;
+            var textWidth = width - textX - 26 * G;
+            var detail = item.Track.Online?.Platform ?? "本地曲库";
+            if (pinned) detail = state.State switch
+            {
+                PlaybackState.Loading => "准备中",
+                PlaybackState.Paused => "已暂停",
+                _ => "正在播放",
+            };
+            else if (item.Played) detail = "已播 · " + detail;
+            Label(pos + new Vector2(padX, height * 0.5f), numberWidth - 4 * G, $"{number:00}", pinned ? Highlight : Muted);
+            Label(pos + new Vector2(textX, 15 * G), textWidth, SongName(item.Track), pinned ? Highlight : Ink);
+            Label(pos + new Vector2(textX, 37 * G), textWidth, detail, pinned ? Highlight : Muted);
+            Icon(FontAwesomeIcon.EllipsisH, pos + new Vector2(width - 13 * G, height * 0.5f), Muted);
+        }
+        var row = new SongRow(item.Track, SongList.Queue, item.Id);
+        TrackInput(row, null);
+        TrackHint(row, item.Track.Title + (pinned ? "\n当前曲目固定在首位 · 右键或点击 … 操作" : "\n拖动排序 · 双击播放 · 右键或点击 … 操作"));
+        ImGui.PopID();
+    }
+
+    private void DrawQueue()
+    {
+        drewQueue = true;
+        var width = ImGui.GetContentRegionAvail().X;
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted($"待播队列  {state.Upcoming.Length}");
+        ImGui.TextUnformatted($"播放队列  {state.Count}");
         ImGui.SameLine(width - 52 * G);
         if (IconButton("迷你模式", FontAwesomeIcon.Compress, "切换到迷你播放器"))
-        {
-            IsOpen = false;
-            Mini.IsOpen = true;
-        }
+            SwitchToMini();
         ImGui.SameLine(0, 1);
         if (IconButton("关闭", FontAwesomeIcon.Times, "关闭 DJstudio")) IsOpen = false;
         ImGui.Separator();
-        var h = Math.Max(95 * G, ImGui.GetContentRegionAvail().Y - 162 * G);
-        if (ImGui.BeginChild("待播", new Vector2(0, h)))
+        var hasDownload = download != null || downloadStatus.Length != 0;
+        var h = Math.Max(85 * G, ImGui.GetContentRegionAvail().Y - (hasDownload ? 222 : 162) * G);
+        var rowHeight = MathF.Floor(51 * G);
+        var spacing = ImGui.GetStyle().ItemSpacing.Y;
+        var stride = rowHeight + spacing;
+        var pinned = state.CurrentItem == null ? 0 : 1;
+        if (state.CurrentItem is { } current)
         {
-            if (state.Upcoming.Length == 0)
+            DrawQueueRow(current, 1, rowHeight, 0, false, true);
+            h = Math.Max(rowHeight, h - stride);
+        }
+        if (ImGui.BeginChild("播放队列", new Vector2(0, h)))
+        {
+            var contentLeft = ImGui.GetCursorScreenPos().X;
+            var contentTop = ImGui.GetCursorScreenPos().Y;
+            var listWidth = ImGui.GetContentRegionAvail().X;
+            var viewMinY = ImGui.GetWindowPos().Y;
+            var viewMaxY = viewMinY + ImGui.GetWindowHeight();
+            var active = draggingTrack && activeZone == DropZone.Queue && pressedTrack is { };
+            int? from = null, insertSlot = null;
+            if (active && pressedTrack is { } drag)
+            {
+                var mouseY = ImGui.GetMousePos().Y;
+                if (drag.List == SongList.Queue)
+                {
+                    var idx = Array.FindIndex(state.Entries, q => q.Id == drag.QueueId);
+                    if (idx >= 0 && state.Entries.Length > 0)
+                    {
+                        from = idx;
+                        insertSlot = mouseY < viewMinY ? 0
+                            : mouseY > viewMaxY ? state.Entries.Length - 1
+                            : ListDragAnimation.ComputeSortSlot(mouseY - contentTop, stride, state.Entries.Length);
+                    }
+                }
+                else
+                {
+                    insertSlot = state.Entries.Length == 0 || mouseY < viewMinY ? 0
+                        : mouseY > viewMaxY ? state.Entries.Length
+                        : ListDragAnimation.ComputeInsertSlot(mouseY - contentTop, stride, state.Entries.Length);
+                }
+                if (insertSlot.HasValue)
+                    queueDrop = new(insertSlot.Value, from, pinned, state.Entries.Length, contentTop, rowHeight, stride,
+                        contentLeft, listWidth, viewMinY, viewMaxY);
+            }
+
+            if (state.Count == 0 && !active)
             {
                 ImGui.Spacing();
-                ImGui.TextDisabled("暂无待播歌曲");
-                ImGui.TextWrapped("选中曲目后点「加入队列」。");
+                ImGui.TextDisabled("播放队列为空");
+                ImGui.TextWrapped("拖入歌曲，或右键歌曲选择「加入队列」。");
             }
-            // Large imported playlists may contain thousands of tracks. Submit only visible rows.
-            var spacing = ImGui.GetStyle().ItemSpacing.Y;
-            var stride = MathF.Floor(51 * G + spacing);
-            var first = Math.Clamp((int)(ImGui.GetScrollY() / stride) - 1, 0, state.Upcoming.Length);
-            var end = Math.Min(state.Upcoming.Length, first + (int)MathF.Ceiling(h / stride) + 3);
+
+            queueAnim.BeginFrame();
+            // Large imported playlists may contain thousands of tracks. Submit only visible rows plus a 2-row shift buffer.
+            var first = Math.Clamp((int)(ImGui.GetScrollY() / stride) - 2, 0, state.Entries.Length);
+            var end = Math.Min(state.Entries.Length, first + (int)MathF.Ceiling(h / stride) + 5);
             if (first > 0) ImGui.Dummy(new Vector2(0, first * stride - spacing));
             for (var i = first; i < end; i++)
             {
-                var item = state.Upcoming[i];
-                var track = item.Track;
-                var p = ImGui.GetCursorScreenPos();
-                var w = ImGui.GetContentRegionAvail().X;
-                ImGui.PushID(item.Id.ToString());
-                if (ImGui.InvisibleButton("排序", new Vector2(w, 51 * G))) ImGui.OpenPopup("队列操作");
-                if (ImGui.IsItemHovered()) ImGui.GetWindowDrawList().AddRectFilled(p, p + new Vector2(w, 51 * G), ImGui.GetColorU32(Raised), 5 * G);
-                var numberWidth = (i < 99 ? 32 : i < 999 ? 38 : 48) * G;
-                Label(p + new Vector2(1, 25) * G, numberWidth - 3 * G, $"{i + 1:00}", Muted);
-                Label(p + new Vector2(numberWidth, 15 * G), w - numberWidth - 26 * G, SongName(track), Ink);
-                Label(p + new Vector2(numberWidth, 37 * G), w - numberWidth - 26 * G, track.Online?.Platform ?? "本地曲库", Muted);
-                Icon(FontAwesomeIcon.EllipsisH, p + new Vector2(w - 12 * G, 25 * G), Muted);
-                Hint(track.Title + "\n点击排序或移除");
-                if (ImGui.BeginPopup("队列操作"))
-                {
-                    if (ImGui.MenuItem("上移", "", false, i > 0)) playback.Move(item.Id, -1);
-                    if (ImGui.MenuItem("下移", "", false, i + 1 < state.Upcoming.Length)) playback.Move(item.Id, 1);
-                    if (ImGui.MenuItem("移除")) playback.Remove(item.Id);
-                    ImGui.EndPopup();
-                }
-                ImGui.PopID();
+                var item = state.Entries[i];
+                var targetOffset = ListDragAnimation.TargetOffset(i, from, insertSlot, stride);
+                var yOffset = queueAnim.StepItem(item.Id.ToString(), targetOffset, dragDt);
+                DrawQueueRow(item, i + 1 + pinned, rowHeight, yOffset, active);
             }
-            if (end < state.Upcoming.Length) ImGui.Dummy(new Vector2(0, (state.Upcoming.Length - end) * stride - spacing));
+            if (end < state.Entries.Length) ImGui.Dummy(new Vector2(0, (state.Entries.Length - end) * stride - spacing));
+            queueAnim.EndFrame(dragDt);
+            var tail = queueAnim.StepTail(active && from == null && state.Entries.Length > 0 ? stride : 0f, dragDt);
+            if (tail > 0.5f) ImGui.Dummy(new Vector2(0, tail));
+            DrawInsertionSlot(queueAnim, contentLeft, listWidth, queueDrop,
+                state.Entries.Length == 0 ? "松手加入播放队列" : null);
+            ScrollWhileDragging(SongList.Queue);
         }
         ImGui.EndChild();
+        if (hasDownload) DrawDownloadStatus();
         ImGui.Separator();
         var row = ImGui.GetCursorScreenPos();
         if (ImGui.InvisibleButton("打开歌词称号", new Vector2(width, 28 * G))) currentPage = Page.Lyrics;
@@ -199,34 +294,61 @@ internal sealed partial class StudioWindow
 
     private static string SongName(Track track) => SongInfo(track).Title;
 
-    internal static void TrackRow(Track track, int number, bool selected, bool playing, Action choose)
+    private void DrawOnlineRow(Track song, int number, bool chosen, Action choose) =>
+        TrackRow(song, number, chosen, song.LyricKey == state.Current?.LyricKey, choose, SongList.Online);
+
+    private void TrackRow(Track track, int number, bool selected, bool playing, Action choose, SongList list,
+        string? subtitle = null, float yOffset = 0f, bool isDragged = false, bool hideDragged = false)
     {
         var width = ImGui.GetContentRegionAvail().X;
         var pos = ImGui.GetCursorScreenPos();
-        var size = new Vector2(width, 33 * G);
+        var rowHeight = MathF.Floor(33 * G);
+        var size = new Vector2(width, rowHeight);
         ImGui.PushID(number);
-        if (ImGui.InvisibleButton("曲目", size)) choose();
+        ImGui.InvisibleButton("曲目", size);
         ImGui.PopID();
-        if (!ImGui.IsItemVisible()) return;
-        var draw = ImGui.GetWindowDrawList();
-        if (selected || ImGui.IsItemHovered()) draw.AddRectFilled(pos, pos + size, ImGui.GetColorU32(selected ? Tint : Raised), 5 * G);
-        if (selected) draw.AddRectFilled(pos + new Vector2(0, 5 * G), pos + new Vector2(3, 28) * G, ImGui.GetColorU32(Accent), G);
-        var start = pos + new Vector2(0, size.Y / 2);
-        if (playing) Bars(start + new Vector2(20 * G, 0), .72f);
-        else Label(start + new Vector2(9 * G, 0), 47 * G, $"{number:00}", selected ? Highlight : Muted);
-        var offset = (number < 1000 ? 42 : 60) * G;
-        var (name, detail) = SongInfo(track);
-        var format = track.Online == null ? Path.GetExtension(track.Id).TrimStart('.').ToUpperInvariant() : "";
-        var available = width - offset - (format.Length > 0 ? 60 : 5) * G;
-        var titleWidth = detail.Length == 0 ? available : available * .55f;
-        Label(start + new Vector2(offset, 0), titleWidth, name, playing ? Highlight : Ink);
-        Label(start + new Vector2(offset + titleWidth + 8 * G, 0), available - titleWidth - 8 * G, detail, Muted);
-        if (format.Length > 0) Label(start + new Vector2(width - 50 * G, 0), 50 * G, format, Muted);
-        Hint(track.Online == null ? track.Id : track.Title + "\n" + track.Detail);
+        var visible = ImGui.IsItemVisible() || MathF.Abs(yOffset) > 0.5f;
+        if (visible)
+        {
+            var draw = ImGui.GetWindowDrawList();
+            var drawPos = pos + new Vector2(0, yOffset);
+            if (isDragged)
+            {
+                if (!hideDragged)
+                {
+                    draw.AddRectFilled(drawPos, drawPos + size, ImGui.GetColorU32(WithAlpha(Accent, 0.10f)), 5 * G);
+                    draw.AddRect(drawPos, drawPos + size, ImGui.GetColorU32(WithAlpha(Highlight, 0.25f)), 5 * G);
+                }
+            }
+            else
+            {
+                if (selected || !draggingTrack && ImGui.IsItemHovered())
+                    draw.AddRectFilled(drawPos, drawPos + size, ImGui.GetColorU32(selected ? Tint : Raised), 5 * G);
+                if (selected)
+                    draw.AddRectFilled(drawPos + new Vector2(0, 5 * G), drawPos + new Vector2(3 * G, rowHeight - 5 * G), ImGui.GetColorU32(Accent), G);
+                var start = drawPos + new Vector2(0, size.Y * 0.5f);
+                if (playing) Bars(start + new Vector2(20 * G, 0), .72f);
+                else Label(start + new Vector2(9 * G, 0), 47 * G, $"{number:00}", selected ? Highlight : Muted);
+                var offset = (number < 1000 ? 42 : 60) * G;
+                var (name, detail) = SongInfo(track);
+                if (subtitle != null) detail = subtitle;
+                var format = track.Online == null ? Path.GetExtension(track.Id).TrimStart('.').ToUpperInvariant() : "";
+                var available = width - offset - (format.Length > 0 ? 60 : 5) * G;
+                var titleWidth = detail.Length == 0 ? available : available * .55f;
+                Label(start + new Vector2(offset, 0), titleWidth, name, playing ? Highlight : Ink);
+                Label(start + new Vector2(offset + titleWidth + 8 * G, 0), available - titleWidth - 8 * G, detail, Muted);
+                if (format.Length > 0) Label(start + new Vector2(width - 50 * G, 0), 50 * G, format, Muted);
+            }
+        }
+        var songRow = new SongRow(track, list);
+        TrackInput(songRow, choose);
+        var action = list == SongList.Online ? "双击下载并播放" : "双击播放 · 拖动排序";
+        TrackHint(songRow, (track.Online == null ? track.Id : track.Title + "\n" + track.Detail) + "\n右键操作 · " + action);
     }
 
     private void DrawLibrary()
     {
+        drewLocal = true;
         ImGui.SameLine();
         ImGui.TextDisabled($"{tracks.Count} 首");
         ImGui.SameLine(Math.Max(ImGui.GetCursorPosX(), ImGui.GetWindowWidth() - ImGui.CalcTextSize("导入文件扫描文件夹").X - 56 * G));
@@ -240,123 +362,145 @@ internal sealed partial class StudioWindow
         if (libraryStatus.Length > 0) ImGui.TextWrapped(libraryStatus);
         if (tracks.Count == 0)
         {
+            localAnim.Reset();
             DrawEmptyFolder();
             return;
         }
         var pages = (tracks.Count + PageSize - 1) / PageSize;
         if (pages > 1)
         {
-            if (ImGui.SmallButton("上一页") && page > 0) page--;
+            if ((ImGui.SmallButton("上一页") || DragOverPageButton()) && page > 0) page--;
             ImGui.SameLine();
             ImGui.TextDisabled($"{page + 1} / {pages}");
             ImGui.SameLine();
-            if (ImGui.SmallButton("下一页") && page + 1 < pages) page++;
+            if ((ImGui.SmallButton("下一页") || DragOverPageButton()) && page + 1 < pages) page++;
         }
         var origin = ImGui.GetCursorScreenPos();
         var w = ImGui.GetContentRegionAvail().X;
         Label(origin + new Vector2(12, 17) * G, 24 * G, "#", Muted);
         Label(origin + new Vector2(42, 17) * G, 68 * G, "曲名", Muted);
-        Label(origin + new Vector2(w * .55f - 6 * G, 17 * G), 68 * G, "歌手", Muted);
-        Label(origin + new Vector2(w - 55 * G, 17 * G), 55 * G, "格式", Muted);
+        Label(origin + new Vector2(w * .55f - 6 * G, 17) * G, 68 * G, "歌手", Muted);
+        Label(origin + new Vector2(w - 55 * G, 17) * G, 55 * G, "格式", Muted);
         ImGui.Dummy(new Vector2(0, 28 * G));
         ImGui.Separator();
-        if (ImGui.BeginChild($"本地列表{page}", new Vector2(0, -2.35f * ImGui.GetFrameHeightWithSpacing())))
+        if (ImGui.BeginChild($"本地列表{page}", Vector2.Zero))
         {
             if (resetLibraryScroll)
             {
                 ImGui.SetScrollY(0);
                 resetLibraryScroll = false;
             }
-            for (var i = page * PageSize; i < Math.Min(tracks.Count, (page + 1) * PageSize); i++)
+            var rowHeight = MathF.Floor(33 * G);
+            var spacing = ImGui.GetStyle().ItemSpacing.Y;
+            var stride = rowHeight + spacing;
+            var contentLeft = ImGui.GetCursorScreenPos().X;
+            var contentTop = ImGui.GetCursorScreenPos().Y;
+            var listWidth = ImGui.GetContentRegionAvail().X;
+            var viewMinY = ImGui.GetWindowPos().Y;
+            var viewMaxY = viewMinY + ImGui.GetWindowHeight();
+            var pageStart = page * PageSize;
+            var pageEnd = Math.Min(tracks.Count, pageStart + PageSize);
+            var pageCount = pageEnd - pageStart;
+            var active = draggingTrack && activeZone == DropZone.Center && pressedTrack is { List: SongList.Local } && pageCount > 0;
+            int? fromInPage = null, insertSlot = null;
+            if (active && pressedTrack is { } drag)
+            {
+                for (var i = pageStart; i < pageEnd; i++)
+                    if (string.Equals(tracks[i].Id, drag.Track.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        fromInPage = i - pageStart;
+                        break;
+                    }
+                var relY = ImGui.GetMousePos().Y - contentTop;
+                insertSlot = fromInPage.HasValue
+                    ? ListDragAnimation.ComputeSortSlot(relY, stride, pageCount)
+                    : ListDragAnimation.ComputeInsertSlot(relY, stride, pageCount);
+                localDrop = new(insertSlot.Value, fromInPage, pageStart, pageCount, contentTop, rowHeight, stride,
+                    contentLeft, listWidth, viewMinY, viewMaxY);
+            }
+
+            localAnim.BeginFrame();
+            for (var i = pageStart; i < pageEnd; i++)
             {
                 var track = tracks[i];
+                var targetOffset = ListDragAnimation.TargetOffset(i - pageStart, fromInPage, insertSlot, stride);
+                var yOffset = localAnim.StepItem(track.Id, targetOffset, dragDt);
+                var isDragged = draggingTrack && pressedTrack is { List: SongList.Local } d &&
+                    string.Equals(d.Track.Id, track.Id, StringComparison.OrdinalIgnoreCase);
                 TrackRow(track, i + 1, track == localSelection, track == (music.Current?.Track ?? state.Current), () =>
                 {
                     localSelection = selected = track;
                     actionTrack = null;
-                });
+                }, SongList.Local, yOffset: yOffset, isDragged: isDragged, hideDragged: active);
                 if (revealSelection && localSelection == track)
                 {
                     ImGui.SetScrollHereY(.5f);
                     revealSelection = false;
                 }
             }
+            localAnim.EndFrame(dragDt);
+            var tail = localAnim.StepTail(active && fromInPage == null ? stride : 0f, dragDt);
+            if (tail > 0.5f) ImGui.Dummy(new Vector2(0, tail));
+            DrawInsertionSlot(localAnim, contentLeft, listWidth, localDrop);
+            ScrollWhileDragging(SongList.Local);
         }
         ImGui.EndChild();
-        DrawTrackActions(localSelection);
     }
 
     private void DrawRecent()
     {
+        drewRecent = true;
         ImGui.SameLine();
         if (ImGui.Button("缓存与下载设置")) { showCache = true; currentPage = Page.Settings; }
-        var recent = cache.Recent;
+        var recent = OrderedRecent();
         ImGui.TextWrapped($"{cache.Status} · {recent.Count} / {config.MusicCacheLimit} 首");
         if (recentSelection != null && !recent.Any(c => c.Track == recentSelection)) recentSelection = null;
-        if (ImGui.BeginChild("最近列表", new Vector2(0, -2.35f * ImGui.GetFrameHeightWithSpacing())))
+        if (ImGui.BeginChild("最近列表", Vector2.Zero))
         {
+            var rowHeight = MathF.Floor(33 * G);
+            var spacing = ImGui.GetStyle().ItemSpacing.Y;
+            var stride = rowHeight + spacing;
+            var contentLeft = ImGui.GetCursorScreenPos().X;
+            var contentTop = ImGui.GetCursorScreenPos().Y;
+            var listWidth = ImGui.GetContentRegionAvail().X;
+            var viewMinY = ImGui.GetWindowPos().Y;
+            var viewMaxY = viewMinY + ImGui.GetWindowHeight();
+            var active = draggingTrack && activeZone == DropZone.Center && pressedTrack is { List: SongList.Recent } && recent.Count > 0;
+            int? from = null, insertSlot = null;
+            if (active && pressedTrack is { } drag)
+            {
+                for (var i = 0; i < recent.Count; i++)
+                    if (string.Equals(recent[i].Track.LyricKey, drag.Track.LyricKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        from = i;
+                        break;
+                    }
+                if (from.HasValue)
+                {
+                    insertSlot = ListDragAnimation.ComputeSortSlot(ImGui.GetMousePos().Y - contentTop, stride, recent.Count);
+                    recentDrop = new(insertSlot.Value, from, 0, recent.Count, contentTop, rowHeight, stride,
+                        contentLeft, listWidth, viewMinY, viewMaxY);
+                }
+            }
+
+            recentAnim.BeginFrame();
             for (int i = 0; i < recent.Count; i++)
             {
                 var entry = recent[i];
                 var track = entry.Track;
                 var words = config.LyricFiles.ContainsKey(track.LyricKey) ? "已绑定歌词" : entry.HasLyrics ? "有歌词" : "仅音频";
-                TrackRow(track with { Detail = $"{words} · {track.Online?.Platform}" }, i + 1, recentSelection == track,
-                    track.LyricKey == state.Current?.LyricKey, () => { selected = recentSelection = track; actionTrack = null; });
+                var targetOffset = ListDragAnimation.TargetOffset(i, from, insertSlot, stride);
+                var yOffset = recentAnim.StepItem(track.LyricKey, targetOffset, dragDt);
+                var isDragged = draggingTrack && pressedTrack is { List: SongList.Recent } d &&
+                    string.Equals(d.Track.LyricKey, track.LyricKey, StringComparison.OrdinalIgnoreCase);
+                TrackRow(track, i + 1, recentSelection == track, track.LyricKey == state.Current?.LyricKey,
+                    () => { selected = recentSelection = track; actionTrack = null; }, SongList.Recent,
+                    $"{words} · {track.Online?.Platform}", yOffset, isDragged, active);
             }
+            recentAnim.EndFrame(dragDt);
+            DrawInsertionSlot(recentAnim, contentLeft, listWidth, recentDrop);
+            ScrollWhileDragging(SongList.Recent);
         }
         ImGui.EndChild();
-        DrawTrackActions(recentSelection);
-    }
-
-    private void DrawTrackActions(Track? choice)
-    {
-        ImGui.Separator();
-        ImGui.BeginDisabled(choice == null);
-        if (Primary(state.Mode == PlaybackMode.Anchored ? "替换并触发" : "播放") && choice != null)
-        {
-            actionTrack = null;
-            playback.PlayNow(choice);
-        }
-        ImGui.SameLine();
-        if (ImGui.Button("加入队列") && choice != null) playback.Enqueue(choice);
-        ImGui.SameLine();
-        if (ImGui.Button("用于动作") && choice != null)
-        {
-            actionTrack = selected = choice;
-            currentPage = Page.Actions;
-        }
-        ImGui.SameLine();
-        if (ImGui.Button("绑定歌词") && choice != null)
-        {
-            dialogs.OpenFileDialog("选择同步歌词", ".lrc", (ok, path) =>
-            {
-                if (!ok || !path.EndsWith(".lrc", StringComparison.OrdinalIgnoreCase)) return;
-                config.LyricFiles[choice.LyricKey] = path;
-                cache.SetManualLyrics(config.LyricFiles.Keys);
-                titles.Reload();
-                Save();
-            });
-        }
-        ImGui.EndDisabled();
-        if (currentPage is Page.Online or Page.Recent && DrawDownload(choice)) return;
-        if (choice != null && config.LyricFiles.TryGetValue(choice.LyricKey, out var file))
-        {
-            if (ImGui.SmallButton("解除绑定"))
-            {
-                config.LyricFiles.Remove(choice.LyricKey);
-                cache.SetManualLyrics(config.LyricFiles.Keys);
-                titles.Reload();
-                Save();
-            }
-            ImGui.SameLine();
-            ImGui.TextDisabled(Path.GetFileName(file));
-            Hint(file);
-        }
-        else
-        {
-            var p = ImGui.GetCursorScreenPos();
-            Label(p + new Vector2(0, 11 * G), ImGui.GetContentRegionAvail().X, choice == null ? "请选择曲目" : $"已选 · {choice.Title}", Muted);
-            ImGui.Dummy(new Vector2(0, 20 * G));
-        }
     }
 }

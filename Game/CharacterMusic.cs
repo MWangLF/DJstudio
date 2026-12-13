@@ -1,4 +1,6 @@
+using System.Runtime.InteropServices;
 using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Game;
 using DJstudio.Audio;
 using DJstudio.Core.Audio;
 using DJstudio.Core.Playback;
@@ -12,8 +14,10 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
     PenumbraPublisher publisher, ActionReplacement replacement, IPluginLog log) : IDisposable
 {
     private sealed record Metadata(ScdTiming? Timing, ActionSoundCatalog.MusicCue? Cue);
-    private sealed class Voice(int id, nint resource, int sound, string file)
+    private sealed class Voice(long instance, int id, nint resource, int sound, string file)
     {
+        public readonly long Instance = instance;
+        public volatile ScdTiming? Timing;
         public readonly long FirstSeen = Environment.TickCount64;
         public readonly int Id = id;
         public readonly nint Resource = resource;
@@ -30,6 +34,52 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
     private readonly SemaphoreSlim reader = new(1, 1);
     private (ulong Object, nint Address, uint Territory) actor;
     private long nextWarning;
+    private long nextInstance;
+    private Observation? observation;
+    private volatile bool disposed;
+    internal long LatestInstance => Interlocked.Read(ref nextInstance);
+
+    // Only the Framework thread samples native data. Waiters receive asynchronous notifications,
+    // never references to the pool, the mutable frame or a character pointer to dereference.
+    internal sealed class Observation(CharacterMusic owner, ActorSnapshot expected, ActionReplacement.PublishedMusic published,
+        AnchoredBinding binding, long baseline) : IDisposable
+    {
+        private readonly AnchoredMonitor monitor = new(published.File, published.AudioIndex, baseline,
+            binding.SoundOptions?.Loop == true, binding.ActionId <= 0, binding.IsEmote ? binding.ActionId : 0, Environment.TickCount64);
+        private readonly TaskCompletionSource<bool> heard = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<AnchoredOutcome> finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Task<bool> Heard => heard.Task;
+        internal Task<AnchoredOutcome> Finished => finished.Task;
+        internal string? InterruptionReason => monitor.InterruptionReason;
+        internal readonly List<AnchoredVoice> Voices = [];
+
+        internal void Sample(ActionReplacement.PublishedMusic? current, int objectIndex, int emote)
+        {
+            var result = monitor.Observe(Environment.TickCount64, CollectionsMarshal.AsSpan(Voices), emote,
+                objectIndex == expected.ObjectIndex && ReferenceEquals(current, published) &&
+                owner.actor == (expected.ObjectId, expected.Address, expected.TerritoryType));
+            if (monitor.Heard) heard.TrySetResult(true);
+            if (result.HasValue) Finish(result.Value);
+        }
+
+        private void Finish(AnchoredOutcome result)
+        {
+            Interlocked.CompareExchange(ref owner.observation, null, this);
+            heard.TrySetResult(false);
+            finished.TrySetResult(result);
+        }
+
+        public void Dispose() => Finish(AnchoredOutcome.Interrupted);
+    }
+
+    internal Observation Observe(ActorSnapshot expected, ActionReplacement.PublishedMusic published,
+        AnchoredBinding binding, long baseline)
+    {
+        var next = new Observation(this, expected, published, binding, baseline);
+        Interlocked.Exchange(ref observation, next)?.Dispose();
+        if (disposed) next.Dispose();
+        return next;
+    }
     internal MusicTimeline? Current { get; private set; }
     internal string? Status { get; private set; }
 
@@ -71,6 +121,17 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
             return;
         }
 
+        var watch = Volatile.Read(ref observation);
+        if (watch != null)
+        {
+            var conditions = Conditions.Instance();
+            if (conditions == null || conditions->BetweenAreas || conditions->BetweenAreas51 || conditions->LoggingOut || client.TerritoryType == 0)
+            {
+                Clear();
+                return;
+            }
+            watch.Voices.Clear();
+        }
         var entries = manager->SoundDataPool->Entries;
         var published = replacement.LastPublished;
         var frame = new MusicFrame();
@@ -79,7 +140,7 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
         {
             ref var sound = ref entries[i];
             if (!sound.IsActive || !sound.IsLocalPlayer || sound.IsLoadingSoundResource || sound.VirtualTable == null ||
-                sound.SoundResourceHandle == null || sound.SoundNumber > ushort.MaxValue || !sound.IsPlaying())
+                sound.SoundResourceHandle == null || sound.SoundNumber > ushort.MaxValue)
             {
                 Release(i);
                 continue;
@@ -89,11 +150,17 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
             var resource = (nint)sound.SoundResourceHandle;
             var index = (int)sound.SoundNumber;
             var voice = voices[i];
-            if (voice == null || voice.Id != id || voice.Resource != resource || voice.Sound != index)
+            if (voice != null && (voice.Id != id || voice.Resource != resource || voice.Sound != index))
             {
                 Release(i);
+                voice = null;
+            }
+            // A single false IsPlaying sample does not invalidate an otherwise live native identity.
+            if (!sound.IsPlaying()) continue;
+            if (voice == null)
+            {
                 var file = sound.GetFileName().ToString().Replace('/', '\\');
-                voices[i] = voice = new Voice(id, resource, index, file);
+                voices[i] = voice = new Voice(Interlocked.Increment(ref nextInstance), id, resource, index, file);
             }
             if (!voice.IsMod)
                 continue;
@@ -109,8 +176,12 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
                 voice.Cancel = new CancellationTokenSource();
                 var token = voice.Cancel.Token;
                 var timelines = ((Character*)player.Address)->Timeline.TimelineSequencer.TimelineIds.ToArray();
-                var file = voice.File;
-                voice.Metadata = Task.Run(() => InspectAsync(file, index, timelines, token), token);
+                voice.Metadata = Task.Run(() => InspectAsync(voice, timelines, token), token);
+            }
+            if (watch != null && ownFile)
+            {
+                var pending = !voice.Metadata.IsCompleted && voice.Timing == null;
+                watch.Voices.Add(new AnchoredVoice(voice.Instance, voice.File, elapsed, voice.Timing, pending));
             }
             if (!voice.Metadata.IsCompletedSuccessfully)
             {
@@ -123,13 +194,16 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
             var sourceFile = track?.Online != null ? null : track?.Id ?? voice.File;
             frame.Observe(title, elapsed, timing, cue?.Path, cue?.Frame, index, track != null, sourceFile, track);
         }
+        watch?.Sample(replacement.LastPublished, player.ObjectIndex, ((Character*)player.Address)->EmoteController.EmoteId);
         Current = frame.Current;
         if (frame.Ambiguous)
             Status = "有多条角色音乐同时播放，无法确定主音轨";
     }
 
-    private async Task<Metadata> InspectAsync(string file, int index, ushort[] timelines, CancellationToken token)
+    private async Task<Metadata> InspectAsync(Voice voice, ushort[] timelines, CancellationToken token)
     {
+        var file = voice.File;
+        var index = voice.Sound;
         ScdTiming? timing = null;
         try
         {
@@ -141,7 +215,8 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
                 {
                     var bytes = new byte[stream.Length];
                     await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-                    timing = ScdTiming.Read(bytes, index);
+                    // Cue resolution can involve several IPC round trips. Report timing immediately.
+                    voice.Timing = timing = ScdTiming.Read(bytes, index);
                 }
             }
             finally { reader.Release(); }
@@ -170,11 +245,16 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
 
     private void Clear()
     {
+        Interlocked.Exchange(ref observation, null)?.Dispose();
         for (var i = 0; i < voices.Length; i++)
             Release(i);
         Current = null;
         Status = null;
     }
 
-    public void Dispose() => Clear();
+    public void Dispose()
+    {
+        disposed = true;
+        Clear();
+    }
 }

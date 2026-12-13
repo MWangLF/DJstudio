@@ -56,11 +56,16 @@ public sealed class TrackSources(IEnumerable<ITrackSource> providers)
 
     public MusicCache Cache { get; } = new();
 
-    public async Task<T> DecodeAsync<T>(Track track, Func<Stream, Task<T>> decode, CancellationToken token)
+    public Task<T> DecodeAsync<T>(Track track, Func<Stream, Task<T>> decode, CancellationToken token)
+        => DecodeAsync(track, decode, token, null);
+
+    public async Task<T> DecodeAsync<T>(Track track, Func<Stream, Task<T>> decode, CancellationToken token,
+        Action<Func<CancellationToken, Task>>? deferCacheUpdate)
     {
+        token.ThrowIfCancellationRequested();
         var source = Resolve(track);
         if (source is OnlineProvider provider && track.Online != null)
-            return await Cache.UseAsync(provider, track, decode, token).ConfigureAwait(false);
+            return await Cache.UseAsync(provider, track, decode, token, deferCacheUpdate).ConfigureAwait(false);
         await using var input = await source.OpenAudioAsync(track, token).ConfigureAwait(false);
         return await decode(input).ConfigureAwait(false);
     }

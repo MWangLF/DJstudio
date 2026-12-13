@@ -12,6 +12,8 @@ public sealed class Configuration : IPluginConfiguration
     public List<string> MusicFolders { get; set; } = [];
     public List<string> MusicFiles { get; set; } = [];
     public string MusicFolderView { get; set; } = LibraryFolders.All;
+    public Dictionary<string, string[]> FolderOrders { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public string[] RecentOrder { get; set; } = [];
     public List<SavedNeteaseList> NeteaseLists { get; set; } = [];
     public string ScdPath { get; set; } = "";
     public string CustomTimelinePath { get; set; } = "";
@@ -20,6 +22,11 @@ public sealed class Configuration : IPluginConfiguration
     public bool Emote { get; set; }
     public Guid CollectionId { get; set; }
     public bool ScdLoop { get; set; }
+    public Core.Playback.PlayOrder? PlaybackOrder { get; set; }
+    public bool PulsarBeefweb { get; set; }
+    public int BeefwebPort { get; set; } = 8880;
+    public string BeefwebUser { get; set; } = "";
+    public bool BeefwebSse { get; set; } = true;
     public int ScdAudioType { get; set; }
     public bool ScdOverrideVolume { get; set; }
     public float ScdVolume { get; set; } = 1.0f;
@@ -28,6 +35,11 @@ public sealed class Configuration : IPluginConfiguration
     public Core.Lyrics.CaptionMode TitleMode { get; set; } = Core.Lyrics.CaptionMode.Lyrics;
     public int LyricAdvanceMs { get; set; }
     public Dictionary<string, string> LyricFiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> DownloadLyricKeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public string CommonLyricFile { get; set; } = "";
+
+    internal string BindingKey(Track track) => track.Online == null && DownloadLyricKeys.TryGetValue(track.Id, out var key)
+        ? key : track.LyricKey;
     public string? PublishedScd { get; set; }
     public int PublishedAudioIndex { get; set; }
     public string? PublishedSource { get; set; } // Legacy local path.

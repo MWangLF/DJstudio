@@ -23,6 +23,11 @@
           "NAudio.Core": "2.2.1"
         }
       },
+      "Blake3": {
+        "type": "Transitive",
+        "resolved": "3.0.2",
+        "contentHash": "THvWhdj8ErSdrGamTqjshCU1ImANfr7ieKY6eFqeMsRenvXEKut9qGm5/MA4SUk8IYvAahf67jSh0yVj9jTPzg=="
+      },
       "NAudio": {
         "type": "Transitive",
         "resolved": "2.2.1",
@@ -86,6 +91,7 @@
       "djstudio.core": {
         "type": "Project",
         "dependencies": {
+          "Blake3": "[3.0.2, )",
           "NAudio": "[2.2.1, )",
           "NVorbis": "[0.10.5, )",
           "OggVorbisEncoder": "[1.2.2, )"

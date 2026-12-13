@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Core\DJstudio.Core.csproj" />
+    <Compile Include="..\Audio\LocalPlayback.cs" Link="Audio\LocalPlayback.cs" />
   </ItemGroup>
 </Project>

@@ -10,7 +10,7 @@ internal sealed partial class OnlineSearch
 {
     private const int ListPageSize = 50;
     private static readonly string[] CollectionTypes = ["专辑", "歌单"];
-    private readonly Action<Track> enqueue;
+    private readonly Func<Track, bool> enqueue;
     private bool showCollections;
     private int kind = (int)NeteaseKind.Playlist;
     private string address = "";
@@ -76,7 +76,7 @@ internal sealed partial class OnlineSearch
         save();
     }
 
-    private void DrawCollections(Action<Track?> drawActions, Action<Track?> select)
+    private void DrawCollections(Action<Track, int, bool, Action> drawRow, Action<Track?> select)
     {
         ImGui.Separator();
         if (listJob != null)
@@ -87,13 +87,12 @@ internal sealed partial class OnlineSearch
             return;
         }
         if (collection == null) DrawCollectionLibrary();
-        else DrawCollectionTracks(collection, drawActions, select);
+        else DrawCollectionTracks(collection, drawRow, select);
     }
 
     private void DrawCollectionLibrary()
     {
-        ImGui.SetNextItemWidth(87 * G);
-        Combo("##列表类型", ref kind, CollectionTypes);
+        Combo("##列表类型", ref kind, CollectionTypes, 87 * G);
         ImGui.SameLine();
         ImGui.SetNextItemWidth(-ImGui.CalcTextSize("导入").X - 2 * ImGui.GetStyle().FramePadding.X - ImGui.GetStyle().ItemSpacing.X);
         ImGui.InputTextWithHint("##网易云分享", "完整链接、分享文本或数字 ID", ref address, 4096);
@@ -147,7 +146,7 @@ internal sealed partial class OnlineSearch
         ImGui.EndChild();
     }
 
-    private void DrawCollectionTracks(NeteaseCollection list, Action<Track?> drawActions, Action<Track?> select)
+    private void DrawCollectionTracks(NeteaseCollection list, Action<Track, int, bool, Action> drawRow, Action<Track?> select)
     {
         if (ImGui.Button("返回列表"))
         {
@@ -157,8 +156,7 @@ internal sealed partial class OnlineSearch
             return;
         }
         ImGui.SameLine();
-        ImGui.SetNextItemWidth(134 * G);
-        if (Combo("##导入音质", ref qualityIndex, Qualities))
+        if (Combo("##导入音质", ref qualityIndex, Qualities, 134 * G))
         {
             ChangeQuality(select);
             if (chosenRow >= 0) select(CollectionTrack(list, chosenRow));
@@ -166,8 +164,11 @@ internal sealed partial class OnlineSearch
         ImGui.SameLine();
         if (ImGui.Button("全部加入队列"))
         {
-            for (int i = 0; i < list.Tracks.Length; i++) enqueue(CollectionTrack(list, i));
-            listStatus = $"已按顺序加入 {list.Tracks.Length} 首";
+            var added = 0;
+            for (int i = 0; i < list.Tracks.Length; i++)
+                if (enqueue(CollectionTrack(list, i))) added++;
+            var skipped = list.Tracks.Length - added;
+            listStatus = skipped == 0 ? $"已加入 {added} 首" : $"已加入 {added} 首，跳过 {skipped} 首重复歌曲";
         }
         Hint("加入整个列表，包括其他分页。本地预听空闲时将开始播放。锚定模式下仅排队。");
         var pages = (list.Tracks.Length + ListPageSize - 1) / ListPageSize;
@@ -188,18 +189,18 @@ internal sealed partial class OnlineSearch
         if (list.Missing > 0) ImGui.TextDisabled($"有 {list.Missing} 首未公开或未能读取，已跳过。");
         if (listStatus.Length > 0) ImGui.TextDisabled(listStatus);
         ImGui.TextDisabled("播放源 · GD音乐台(music.gdstudio.xyz) · 仅供个人学习参考");
-        if (ImGui.BeginChild("导入曲目", new Vector2(0, -2.8f * ImGui.GetFrameHeightWithSpacing())))
+        if (ImGui.BeginChild("导入曲目", Vector2.Zero))
         {
             if (resetListScroll) { ImGui.SetScrollY(0); resetListScroll = false; }
             var end = Math.Min(list.Tracks.Length, (listPage + 1) * ListPageSize);
             for (int i = listPage * ListPageSize; i < end; i++)
             {
                 var track = CollectionTrack(list, i);
-                StudioWindow.TrackRow(track, i + 1, i == chosenRow, false, () => { chosenRow = i; select(track); });
+                var row = i;
+                drawRow(track, i + 1, i == chosenRow, () => { chosenRow = row; select(track); });
             }
         }
         ImGui.EndChild();
-        drawActions(chosenRow < 0 ? null : CollectionTrack(list, chosenRow));
     }
 
     private Track CollectionTrack(NeteaseCollection list, int index)

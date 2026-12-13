@@ -34,6 +34,12 @@ try
     await LyricsTests.Check(temp.FullName);
     await CheckQueue();
     await CheckAnchoredQueue();
+    await OrderTests.RunAsync();
+    await LocalSeekTests.RunAsync();
+    Console.WriteLine("PASS: local WAV positioning, pause, output restart, rapid seeks and disposal");
+    AnchoredMonitorTests.Run();
+    await BeefwebTests.RunAsync();
+    await PulsarTests.RunAsync(temp.FullName);
     CheckModFiles(temp.FullName);
     CheckModBrowse(temp.FullName);
     Console.WriteLine("PASS: audio conversion, independent SCD decoding, local import, playback queue, and Penumbra v4 mod files.");
@@ -285,7 +291,7 @@ static async Task CheckQueue()
     player.Enqueue(TrackNamed("B"));
     player.Enqueue(TrackNamed("broken"));
     player.Enqueue(TrackNamed("C"));
-    var order = player.Snapshot().Upcoming;
+    var order = player.Snapshot().Entries;
     player.Move(order[1].Id, -1);
     await WaitFor(() => player.Snapshot().State == PlaybackState.Playing);
     sessions["A"].PositionSeconds = 12.25;
@@ -302,7 +308,8 @@ static async Task CheckQueue()
     Require(player.Snapshot().Current?.Id == "C" && sessions["B"].Disposed, "skip and stale completion");
     sessions["C"].Finish();
     await WaitFor(() => player.Snapshot().State == PlaybackState.Idle);
-    Require(player.Snapshot().Upcoming.Length == 0, "queue exhaustion");
+    Require(player.Snapshot().Entries.Select(x => x.Track.Id).SequenceEqual(["A", "B", "C"]) &&
+        player.Snapshot().Entries.All(x => x.Played), "retain completed and skipped tracks without replaying failed inputs");
     player.Enqueue(TrackNamed("stop"));
     await WaitFor(() => sessions.ContainsKey("stop"));
     player.Stop();
@@ -364,7 +371,7 @@ static async Task CheckAnchoredQueue()
         });
 
     player.EnableAnchored(
-        (track, report, token) => AnchoredPipeline.RunAsync(track, steps, report, token),
+        new ManualAnchor((track, report, token) => AnchoredPipeline.RunAsync(track, steps, report, token)),
         token =>
         {
             token.ThrowIfCancellationRequested();
@@ -379,14 +386,14 @@ static async Task CheckAnchoredQueue()
     player.Enqueue(TrackNamed("Q1"));
     player.Enqueue(TrackNamed("Q2"));
     await Task.Delay(60);
-    Require(player.Snapshot().State == PlaybackState.Idle && player.Snapshot().Upcoming.Length == 2 && events.IsEmpty,
+    Require(player.Snapshot().State == PlaybackState.Idle && player.Snapshot().Entries.Length == 2 && events.IsEmpty,
         "anchored enqueue does not auto-start");
 
     // 1. Unlock failure -> no publish, redraw, or trigger.
     failMode = "locked";
     player.PlayNow(TrackNamed("Locked"));
     await WaitFor(() => player.Snapshot().Error?.Contains("尚未解锁") == true);
-    Require(player.Snapshot().State == PlaybackState.Idle && player.Snapshot().Upcoming.Length == 2,
+    Require(player.Snapshot().State == PlaybackState.Idle && player.Snapshot().Entries.Length == 2,
         "locked failure keeps queue intact");
     Require(events.ToArray().SequenceEqual(["validate"]), "locked failure stops before publish");
 
@@ -411,7 +418,7 @@ static async Task CheckAnchoredQueue()
     failMode = "none";
     player.Next(); // plays Q1
     await WaitFor(() => player.Snapshot().State == PlaybackState.Playing);
-    Require(player.Snapshot().Current?.Id == "Q1" && player.Snapshot().Upcoming.Length == 1, "anchored next starts Q1");
+    Require(player.Snapshot().Current?.Id == "Q1" && player.Snapshot().Entries.Length == 1, "anchored next starts Q1");
     Require(events.ToArray().SequenceEqual(["validate", "publish:Q1:actor-1", "redraw:actor-1", "trigger:actor-1"]),
         "strict publish -> redraw -> trigger order");
     player.TogglePause();
@@ -448,10 +455,13 @@ static async Task CheckAnchoredQueue()
 
     // 7. Restore local playback while preserving upcoming queue.
     player.Enqueue(TrackNamed("BackLocal"));
-    Require(player.Snapshot().Upcoming.Length == 1, "upcoming preserved before mode switch");
+    var retained = player.Snapshot().Entries;
+    Require(retained.Select(x => x.Track.Id).SequenceEqual(["CancelOnStop", "BackLocal", "Q1", "SlowA", "Q2"]),
+        "stop unpins the current track and enqueue precedes played items");
     player.DisableAnchored();
-    Require(player.Snapshot().Mode == PlaybackMode.Local && player.Snapshot().Upcoming.Length == 1,
+    Require(player.Snapshot().Mode == PlaybackMode.Local && player.Snapshot().Entries.SequenceEqual(retained),
         "switch back to local preserves upcoming");
+    player.Remove(retained[0].Id);
     player.Next();
     await WaitFor(() => localSessions.ContainsKey("BackLocal") && player.Snapshot().State == PlaybackState.Playing);
     localSessions["BackLocal"].Finish();

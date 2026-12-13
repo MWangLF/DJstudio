@@ -30,7 +30,7 @@ internal sealed partial class OnlineSearch : IDisposable
     private CancellationTokenSource? cancellation;
     private Task<(SearchPage? Page, string Message)>? pending;
 
-    public OnlineSearch(Configuration config, TrackSources sources, MusicHttp http, Action save, Action<Track> enqueue, CancellationToken lifetime)
+    public OnlineSearch(Configuration config, TrackSources sources, MusicHttp http, Action save, Func<Track, bool> enqueue, CancellationToken lifetime)
     {
         this.config = config;
         this.sources = sources;
@@ -53,7 +53,7 @@ internal sealed partial class OnlineSearch : IDisposable
         sourceIndex = Math.Max(0, Array.FindIndex(options, x => x.Id == config.DefaultMusicSource));
     }
 
-    public bool Draw(Action<Track?> drawActions, Action<Track?> select)
+    public bool Draw(Action<Track, int, bool, Action> drawRow, Action<Track?> select)
     {
         if (pending is { IsCompleted: true } task)
         {
@@ -66,7 +66,7 @@ internal sealed partial class OnlineSearch : IDisposable
         DrawCollectionHeader(select);
         if (showCollections)
         {
-            DrawCollections(drawActions, select);
+            DrawCollections(drawRow, select);
             return false;
         }
         var manage = DrawFilters(select);
@@ -74,10 +74,7 @@ internal sealed partial class OnlineSearch : IDisposable
         if (results is { } data)
             DrawPagination(data, select);
 
-        // Keep the shared action bar outside the scrolling list, including while a request is pending.
-        var reserved = 2.8f * ImGui.GetFrameHeightWithSpacing() + ImGui.GetStyle().ItemSpacing.Y;
-        var height = Math.Max(1, ImGui.GetContentRegionAvail().Y - reserved);
-        if (ImGui.BeginChild("##onlineResults", new Vector2(0, height)))
+        if (ImGui.BeginChild("##onlineResults", Vector2.Zero))
         {
             if (resetScroll)
             {
@@ -89,10 +86,15 @@ internal sealed partial class OnlineSearch : IDisposable
             else if (results == null)
                 ImGui.TextDisabled("输入关键词，按回车搜索。");
             else
-                DrawTracks(results, select);
+            {
+                for (var i = 0; i < results.Tracks.Count; i++)
+                {
+                    var song = results.Tracks[i];
+                    drawRow(song, i + 1, selected == song, () => select(selected = song));
+                }
+            }
         }
         ImGui.EndChild();
-        drawActions(selected);
         return manage;
     }
 
@@ -109,16 +111,15 @@ internal sealed partial class OnlineSearch : IDisposable
         var sourceRoom = width - manageWidth - qualityWidth - 2 * gap - (builtIn ? platformWidth + gap : 0);
         var split = sourceRoom < ImGui.CalcTextSize(names[0]).X + comboPadding;
         var sourceWidth = split ? (builtIn ? (width - gap) / 2 : width) : sourceRoom;
-        ImGui.SetNextItemWidth(Math.Max(1, sourceWidth));
-        var changed = StudioStyle.Combo("##source", ref sourceIndex, names);
+        var changed = StudioStyle.Combo("##source", ref sourceIndex, names, MathF.Max(1f, sourceWidth));
         var option = options[sourceIndex];
         if (ImGui.IsItemHovered())
             StudioStyle.Hint(option.Id == OnlineSource.BuiltInId ? option.Name : $"{option.Name} · {option.Platform}");
         if (builtIn && !changed)
         {
             ImGui.SameLine();
-            ImGui.SetNextItemWidth(split ? -1 : platformWidth);
-            if (StudioStyle.Combo("##platform", ref platformIndex, PlatformNames))
+            var platWidth = split ? MathF.Max(1f, ImGui.GetContentRegionAvail().X) : platformWidth;
+            if (StudioStyle.Combo("##platform", ref platformIndex, PlatformNames, platWidth))
             {
                 config.GdPlatform = Platforms[platformIndex];
                 save();
@@ -126,8 +127,7 @@ internal sealed partial class OnlineSearch : IDisposable
             }
         }
         if (!split) ImGui.SameLine();
-        ImGui.SetNextItemWidth(Math.Max(1, ImGui.GetContentRegionAvail().X - manageWidth - gap));
-        if (StudioStyle.Combo("##quality", ref qualityIndex, Qualities)) ChangeQuality(select);
+        if (StudioStyle.Combo("##quality", ref qualityIndex, Qualities, MathF.Max(1f, ImGui.GetContentRegionAvail().X - manageWidth - gap))) ChangeQuality(select);
         StudioStyle.Hint("实际音质由音源决定。已入队的歌曲保留原音质选择。");
         ImGui.SameLine();
         var manage = ImGui.Button("管理音源");
@@ -238,17 +238,6 @@ internal sealed partial class OnlineSearch : IDisposable
             StudioStyle.Label(ImGui.GetCursorScreenPos() + new Vector2(0, height / 2), width, submitted, StudioStyle.Muted);
             ImGui.Dummy(new Vector2(width, height));
             StudioStyle.Hint(submitted);
-        }
-    }
-
-    private void DrawTracks(SearchPage data, Action<Track?> select)
-    {
-        for (var i = 0; i < data.Tracks.Count; i++)
-        {
-            var song = data.Tracks[i];
-            StudioWindow.TrackRow(song, i + 1, selected == song, false, () => select(selected = song));
-            if (ImGui.IsItemHovered())
-                StudioStyle.Hint($"{options[sourceIndex].Name} · {song.Online?.Platform}");
         }
     }
 

@@ -35,20 +35,7 @@ internal sealed class AlbumCover(TrackSources sources, ITextureProvider textures
             texture = done.GetAwaiter().GetResult();
         }
         var p = ImGui.GetCursorScreenPos();
-        var end = p + new Vector2(size);
-        var draw = ImGui.GetWindowDrawList();
-        if (texture is { } image)
-        {
-            var crop = new Vector2(Math.Min(image.Width, image.Height)) / new Vector2(image.Width, image.Height);
-            draw.AddImageRounded(image.Handle, p, end, (Vector2.One - crop) / 2, (Vector2.One + crop) / 2,
-                ImGui.GetColorU32(Vector4.One), CardRadius);
-            draw.AddRect(p, end, ImGui.GetColorU32(Edge), CardRadius);
-        }
-        else
-        {
-            DrawPanel(p, end, Tint);
-            Bars((p + end) / 2, 1.3f);
-        }
+        DrawTo(ImGui.GetWindowDrawList(), p, size);
         ImGui.Dummy(new Vector2(size));
         if (current == default || !ImGui.IsItemHovered()) return;
         BeginHint();
@@ -61,6 +48,23 @@ internal sealed class AlbumCover(TrackSources sources, ITextureProvider textures
         ImGui.TextDisabled("右键重新读取");
         EndHint();
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Right)) Reset();
+    }
+
+    public void DrawTo(ImDrawListPtr draw, Vector2 pos, float size)
+    {
+        var end = pos + new Vector2(size);
+        if (texture is { } image)
+        {
+            var crop = new Vector2(Math.Min(image.Width, image.Height)) / new Vector2(image.Width, image.Height);
+            draw.AddImageRounded(image.Handle, pos, end, (Vector2.One - crop) / 2, (Vector2.One + crop) / 2,
+                ImGui.GetColorU32(Vector4.One), CardRadius);
+            draw.AddRect(pos, end, ImGui.GetColorU32(Edge), CardRadius);
+        }
+        else
+        {
+            DrawPanel(draw, pos, end, Tint);
+            Bars(draw, (pos + end) / 2, 1.3f);
+        }
     }
 
     private async Task<IDalamudTextureWrap?> Load(Track? online, string? path, CancellationToken token)
