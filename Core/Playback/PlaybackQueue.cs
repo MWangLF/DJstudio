@@ -85,10 +85,13 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
     // A download may outlive a run. Only newer playback commands invalidate its intent.
     public long IntentVersion { get { lock (sync) return intentVersion; } }
 
-    public PlaybackClock? LocalPosition()
+    public PlaybackClock? LocalPosition() => LocalPosition(out _);
+
+    public PlaybackClock? LocalPosition(out PlaybackMode currentMode)
     {
         lock (sync)
         {
+            currentMode = mode;
             if (current is not { Session: { } session } run || session.Completion.IsCompleted) return null;
             return new(run.Id, run.Epoch, run.Item.Track, session.PositionSeconds, session.DurationSeconds,
                 !run.Paused, session.CanSeek, session.WavePath);

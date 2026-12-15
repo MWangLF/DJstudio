@@ -6,7 +6,7 @@
   <a href="https://github.com/MWangLF/DJstudio"><img alt="Repo" src="https://img.shields.io/badge/GitHub-DJstudio-blue?style=flat-square"></a>
 </p>
 
-> **当前版本 [0.1.0.1](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.0.1)** · [更新记录](CHANGELOG.md) · [安装与更新](#安装与更新) · [反馈问题](https://github.com/MWangLF/DJstudio/issues)
+> **当前版本 [0.1.0.2](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.0.2)** · [更新记录](CHANGELOG.md) · [安装与更新](#安装与更新) · [反馈问题](https://github.com/MWangLF/DJstudio/issues)
 
 **DJstudio** 是一款面向 FFXIV 的 Dalamud 音频插件。你可以导入本地音乐、联网搜歌、排队播放，也可以把歌曲转换成 SCD，通过 Penumbra 替换动作或表情音效。播放时可查看角色音乐时间轴，并通过 Honorific 把歌名或歌词显示在称号上。内置音频编解码，无需安装 FFmpeg。
 
@@ -72,9 +72,10 @@
   - 播放头跟随游戏声音实例返回的时间，循环曲目按 SCD 循环区间换算。悬停可查看循环点、音轨和已匹配的动作声音事件。
   - 仅显示游戏标记为本机角色、可读取本地 SCD 的声音。多条候选音乐无法区分时会提示，时间轴仅供查看。
 - **歌名与歌词称号**
-  - 启用 [Honorific](https://github.com/Caraxi/Honorific) 后，在 DJstudio 的「歌词称号」勾选「使用 Honorific 显示正在播放的音乐」，选择仅歌名、同步歌词或歌名 + 歌词。默认关闭，本地预听可单独开启。
+  - 启用 [Honorific](https://github.com/Caraxi/Honorific) 后，在 DJstudio 的「歌词称号」勾选「使用 Honorific 显示正在播放的音乐」，选择仅歌名、同步歌词或歌名 + 歌词。称号联动默认关闭。开启后，游戏音频仅在本机角色实际播放 DJstudio 当前替换的 SCD 且音轨编号匹配时更新称号。其他 Mod 的音乐仍可显示在时间轴上，不会写入称号。
+  - 「本地预听也显示称号」只控制本地预听。预听和替换音轨同时播放时，替换音轨优先。Pulsar 模式跟随 DJstudio 队列或 Beefweb 当前播放的本机音频，不受本地预听开关影响。
   - 右键歌曲选择「绑定歌词」，选择 UTF-8 格式的 LRC。再次右键同一首歌时可「取消绑定」。联网歌曲与通过插件保存的本地副本共用手动绑定，已有独立本地绑定的文件除外。
-  - 在「歌词称号 → 歌词绑定」可管理选中歌曲或设置「公共绑定」。单曲绑定优先，其次是公共歌词。都未设置时自动查找同名歌词或在线取词，例如 `Song.mp3` 配 `Song.lrc`。第三方 Mod 按实际播放的 `.scd` 查找同目录同名歌词。可用[示例 LRC](Examples/称号同步示例.lrc) 测试。
+  - 在「歌词称号 → 歌词绑定」可管理选中歌曲或设置「公共绑定」。单曲绑定优先，其次是公共歌词。都未设置时自动查找同名歌词或在线取词，例如 `Song.mp3` 配 `Song.lrc`。Beefweb 使用当前本机音频的路径匹配歌词。可用[示例 LRC](Examples/称号同步示例.lrc) 测试。
   - 时间戳示例如 `[00:12.50]第一句`。前奏、带时间戳的空行和找不到歌词时显示歌名，长句按时间分页。可在右侧预览，歌词提前量为正时提前显示，为负时延后。
   - 在线歌曲启用歌词称号后，优先读取手动绑定的 LRC，未绑定时才向对应音源取词。仅歌名模式不请求歌词。本地曲库不向在线音源发送文件名或本地路径。
   - 停止播放后释放临时称号。角色重绘或原称号恢复后会自动重新同步。检测到持续的其他自定义称号时会暂停写入，可在「歌词称号」点「恢复称号同步」直接跟回当前歌词，无需重新取词。其他插件可能把称号同步给他人，显示频率由对应插件决定。
@@ -160,7 +161,7 @@
 
 需要 **Dalamud API 15 / .NET 10**。使用动作替换需启用 Penumbra，使用歌词称号需启用 Honorific。
 
-已添加 Blackest Night 插件库的用户可直接在 `/xlplugins` 中更新到 **0.1.0.1**。Pulsar 广播默认关闭，发送端需要 Lightless，接收端需要 Pulsar 和 Lightless。仅分享已获授权的内容。
+已添加 Blackest Night 插件库的用户可直接在 `/xlplugins` 中更新到 **0.1.0.2**。Pulsar 广播默认关闭，发送端需要 Lightless，接收端需要 Pulsar 和 Lightless。仅分享已获授权的内容。
 
 从 0.0.2.0 升级且原先启用了缓存的用户请保留原目录设置，让插件先检查旧缓存。更新后可在「最近缓存」核对曲目。若旧目录仍在，请先保留，迁移条件见 [DJstudio 文件夹](#djstudio-文件夹)。
 

@@ -63,7 +63,7 @@ public sealed class Plugin : IDalamudPlugin
                 ? new(config.PublishedScd, config.PublishedAudioIndex, previous) : null,
         };
         music = new CharacterMusic(clientState, objects, actions, publisher, replacement, log);
-        titles = new HonorificTitles(pluginInterface, objects, log, config, music, playback, sources);
+        titles = new HonorificTitles(pluginInterface, objects, log, config, music, playback, pulsar, sources);
         browse = new PenumbraBrowse(pluginInterface, framework, OpenPenumbraMod);
         window = new StudioWindow(config, () => pluginInterface.SavePluginConfig(config), local, sources, musicHttp, playback,
             actions, replacement, publisher, anchoredAction, music, titles, pulsar, log,

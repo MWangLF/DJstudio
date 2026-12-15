@@ -677,11 +677,12 @@ internal sealed partial class StudioWindow : Window, IDisposable
             ImGui.TextDisabled("正数提前，负数延后。本地匹配同名 .lrc，联网曲目向音源取词，手动绑定优先。");
         }
         var preview = config.IncludeLocalPreview;
-        if (ImGui.Checkbox("本地预听也显示称号（角色音乐优先）", ref preview))
+        if (ImGui.Checkbox("本地预听也显示称号", ref preview))
         {
             config.IncludeLocalPreview = preview;
             Save();
         }
+        ImGui.TextDisabled("游戏音频仅跟随 DJstudio 当前替换的音轨。Pulsar 不受本地预听开关影响。");
         ImGui.TextDisabled("仅临时修改本机角色称号。其他同步插件可能将称号分享给他人。");
         DrawLyricBindings();
         if (enabled)

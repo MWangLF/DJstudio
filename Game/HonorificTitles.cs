@@ -14,6 +14,7 @@ internal sealed class HonorificTitles : IDisposable
     private readonly Configuration config;
     private readonly CharacterMusic music;
     private readonly PlaybackQueue playback;
+    private readonly PulsarSender pulsar;
     private readonly ICallGateSubscriber<(uint Major, uint Minor)> version;
     private readonly ICallGateSubscriber<string> read;
     private readonly ICallGateSubscriber<int, string, object> set;
@@ -23,7 +24,7 @@ internal sealed class HonorificTitles : IDisposable
     private readonly TemporaryTitle title;
     private readonly LyricSource lyrics;
     private SongCaption? caption;
-    private (Track? Track, string? File, string Name, CaptionMode Mode)? current;
+    private (Track Track, CaptionMode Mode)? current;
     private ulong actor;
     private int reset;
     private int resume;
@@ -36,7 +37,7 @@ internal sealed class HonorificTitles : IDisposable
     public string Status { get; private set; } = "";
 
     public HonorificTitles(IDalamudPluginInterface pi, IObjectTable objects, IPluginLog log,
-        Configuration config, CharacterMusic music, PlaybackQueue playback, TrackSources sources)
+        Configuration config, CharacterMusic music, PlaybackQueue playback, PulsarSender pulsar, TrackSources sources)
     {
         lyrics = new LyricSource(sources.GetLyricsAsync);
         this.objects = objects;
@@ -44,6 +45,7 @@ internal sealed class HonorificTitles : IDisposable
         this.config = config;
         this.music = music;
         this.playback = playback;
+        this.pulsar = pulsar;
         version = pi.GetIpcSubscriber<(uint, uint)>("Honorific.ApiVersion");
         read = pi.GetIpcSubscriber<string>("Honorific.GetLocalCharacterTitle");
         set = pi.GetIpcSubscriber<int, string, object>("Honorific.SetCharacterTitle");
@@ -106,18 +108,18 @@ internal sealed class HonorificTitles : IDisposable
                 Status = "等待播放音乐";
                 return;
             }
-            var key = (song.Track, song.File, song.Name, config.TitleMode);
+            var key = (song.Track, config.TitleMode);
             if (key != current)
             {
-                caption = new SongCaption(song.Name, config.TitleMode, stripArtist: song.Track?.Online == null);
+                caption = new SongCaption(song.Track.Title, config.TitleMode, stripArtist: song.Track.Online == null);
                 if (config.TitleMode == CaptionMode.Song)
                     lyrics.Select(null, null);
                 else
                 {
-                    var bindingKey = song.Track != null ? config.BindingKey(song.Track) : song.File!;
+                    var bindingKey = config.BindingKey(song.Track);
                     if (!config.LyricFiles.TryGetValue(bindingKey, out var binding) && config.CommonLyricFile.Length > 0)
                         binding = config.CommonLyricFile;
-                    lyrics.Select(song.File, binding, song.Track);
+                    lyrics.Select(null, binding, song.Track);
                 }
                 current = key;
             }
@@ -139,13 +141,10 @@ internal sealed class HonorificTitles : IDisposable
         }
     }
 
-    private (Track? Track, string? File, string Name, double? Seconds)? Playing()
+    private CaptionSource? Playing()
     {
-        if (music.Current is { } game && (game.Track != null || game.SourceFile != null))
-            return (game.Track, game.SourceFile, game.Title, game.Position);
-        if (config.IncludeLocalPreview && playback.LocalPosition() is { } preview)
-            return (preview.Track, null, preview.Track.Title, preview.Seconds);
-        return null;
+        var player = playback.LocalPosition(out var mode);
+        return CaptionSource.Select(mode, config.IncludeLocalPreview, music.Current, player, pulsar.External);
     }
 
     public void Reload()

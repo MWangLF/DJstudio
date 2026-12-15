@@ -114,8 +114,52 @@ internal static class LyricsTests
             Require(source.Lyrics == null && onlineCaption.Render(source.Lyrics, 1, 0) == "♪ A - B",
                 $"{id} lyrics preserve the full song title");
         }
+        await CheckCaptionSources(local, online);
         CheckTemporaryTitle();
         Console.WriteLine("PASS: LRC timing, offsets, sources, Unicode paging and Honorific ownership");
+    }
+
+    private static async Task CheckCaptionSources(Track local, Track online)
+    {
+        var frame = new MusicFrame();
+        frame.Observe("other mod", 9, null, null, null, 0, false, "other.scd");
+        var mod = frame.Current;
+        Require(mod is { SourceFile: "other.scd" } && CaptionSource.Select(PlaybackMode.Anchored, true, mod, null, null) == null,
+            "unrelated mod remains on the timeline without supplying a title");
+        var wrongSlot = new MusicFrame();
+        wrongSlot.Observe("other slot", 6, new(20, null, null, 1), null, null, 1, false, "ours.scd", online);
+        Require(CaptionSource.Select(PlaybackMode.Anchored, false, wrongSlot.Current, null, null) == null,
+            "unmatched Audio slot cannot supply a caption");
+        Require(CaptionSource.Select(PlaybackMode.Anchored, true, null, null, null) == null,
+            "publishing without a live voice does not change the title");
+        frame.Observe(online.Title, 3, new(20, null, null, 0), null, null, 0, true, track: online);
+        var game = frame.Current;
+        Require(CaptionSource.Select(PlaybackMode.Anchored, false, game, null, null) == new CaptionSource(online, 3),
+            "published voice supplies the selected track and actual game time");
+        var player = new PlaybackClock(1, 0, local, 5, 120, true, true, null);
+        Require(CaptionSource.Select(PlaybackMode.Local, false, mod, player, null) == null &&
+            CaptionSource.Select(PlaybackMode.Local, true, mod, player, null) == new CaptionSource(local, 5) &&
+            CaptionSource.Select(PlaybackMode.Local, true, game, player, null) == new CaptionSource(online, 3),
+            "preview follows its own setting and only a matched game voice takes precedence");
+        var external = new BeefwebSnapshot(local.Id, "External song", "Artist", true, 1, 100, 7, "");
+        foreach (var preview in new[] { false, true })
+        {
+            Require(CaptionSource.Select(PlaybackMode.Pulsar, preview, game, player, null) == new CaptionSource(local, 5) &&
+                CaptionSource.Select(PlaybackMode.Pulsar, preview, mod, player with { Playing = false }, null) == new CaptionSource(local, 5),
+                "Pulsar queue and pause are independent of preview and game audio");
+            var caption = CaptionSource.Select(PlaybackMode.Pulsar, preview, game, null, external);
+            Require(caption is { Track.Title: "External song", Seconds: 1 } && caption.Value.Track.Id == local.Id,
+                "Beefweb uses the local file and its own cursor");
+            using var source = new LyricSource();
+            source.Select(null, null, caption!.Value.Track);
+            await Wait(source);
+            Require(source.Lyrics?.At(1, 0).Line?.Text == "自动", "Beefweb local sidecar lyrics");
+            Require(CaptionSource.Select(PlaybackMode.Pulsar, preview, game, null, external with { Playing = false }) == caption &&
+                CaptionSource.Select(PlaybackMode.Pulsar, preview, game, null, external with { Path = null, Playing = false }) == null &&
+                CaptionSource.Select(PlaybackMode.Pulsar, preview, mod, null, null) == null,
+                "pause keeps position, stop and disconnect release the title without mod fallback");
+        }
+        Console.WriteLine("PASS: Honorific replacement-only SCD matching, local preview, Pulsar queue and Beefweb lyrics");
     }
 
     private static async Task Wait(LyricSource source)

@@ -1,5 +1,14 @@
 # DJstudio 更新记录
 
+## [0.1.0.2](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.0.2)
+
+### 歌词称号
+
+- 修复其他 Mod 的音频文件名误写入 Honorific 称号的问题。游戏音频只跟随本机角色实际播放的当前替换 SCD 和对应音轨，时间轴仍可查看其他 Mod 的音乐。
+- 「本地预听也显示称号」仅控制本地预听。Pulsar 队列和 Beefweb 的本机歌曲均可独立同步歌名与歌词，仍受 Honorific 总开关控制。
+
+[安装与更新](https://github.com/MWangLF/DJstudio/blob/v0.1.0.2/README.md#安装与更新) · [完整变更](https://github.com/MWangLF/DJstudio/compare/v0.1.0.1...v0.1.0.2)
+
 ## [0.1.0.1](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.0.1)
 
 ### 播放队列与曲目操作

@@ -24,7 +24,8 @@ public struct MusicFrame
         Ambiguous = rank == priority;
         priority = rank;
         var position = elapsed == 0 ? null : MusicTimeline.PositionAt(elapsed, timing);
-        selected = new MusicTimeline(title, position, timing, cuePath, cueFrame, soundIndex, sourceFile, track);
+        // Only the published SCD and Audio slot carry a DJstudio track. Other mods are timeline-only.
+        selected = new MusicTimeline(title, position, timing, cuePath, cueFrame, soundIndex, sourceFile, published ? track : null);
     }
 }
 
