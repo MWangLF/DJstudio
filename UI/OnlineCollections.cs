@@ -21,6 +21,8 @@ internal sealed partial class OnlineSearch
     private CancellationTokenSource? listCancellation;
     private Task<(NeteaseCollection? Result, string Error)>? listJob;
     private bool resetListScroll;
+    private float listsScrollY;
+    private float collectionScrollY;
 
     private void DrawCollectionHeader(Action<Track?> select)
     {
@@ -76,7 +78,7 @@ internal sealed partial class OnlineSearch
         save();
     }
 
-    private void DrawCollections(Action<Track, int, bool, Action> drawRow, Action<Track?> select)
+    private void DrawCollections(Action<Track, int, bool, Action> drawRow, Action<Track?> select, bool morphPreview)
     {
         ImGui.Separator();
         if (listJob != null)
@@ -86,17 +88,17 @@ internal sealed partial class OnlineSearch
             ImGui.TextDisabled("正在读取网易云公开曲目…");
             return;
         }
-        if (collection == null) DrawCollectionLibrary();
-        else DrawCollectionTracks(collection, drawRow, select);
+        if (collection == null) DrawCollectionLibrary(morphPreview);
+        else DrawCollectionTracks(collection, drawRow, select, morphPreview);
     }
 
-    private void DrawCollectionLibrary()
+    private void DrawCollectionLibrary(bool morphPreview)
     {
         Combo("##列表类型", ref kind, CollectionTypes, 87 * G);
         ImGui.SameLine();
         ImGui.SetNextItemWidth(-ImGui.CalcTextSize("导入").X - 2 * ImGui.GetStyle().FramePadding.X - ImGui.GetStyle().ItemSpacing.X);
         ImGui.InputTextWithHint("##网易云分享", "完整链接、分享文本或数字 ID", ref address, 4096);
-        var enter = (ImGui.IsItemFocused() || ImGui.IsItemDeactivated()) && ImGui.IsKeyPressed(ImGuiKey.Enter, false);
+        var enter = !morphPreview && (ImGui.IsItemFocused() || ImGui.IsItemDeactivated()) && ImGui.IsKeyPressed(ImGuiKey.Enter, false);
         ImGui.SameLine();
         var empty = string.IsNullOrWhiteSpace(address);
         ImGui.BeginDisabled(empty);
@@ -109,8 +111,10 @@ internal sealed partial class OnlineSearch
         ImGui.Spacing();
         ImGui.TextUnformatted($"已导入  {config.NeteaseLists.Count}");
         ImGui.Separator();
-        if (ImGui.BeginChild("已导入列表", Vector2.Zero))
+        var childFlags = morphPreview ? ImGuiWindowFlags.NoInputs | ImGuiWindowFlags.NoNav : ImGuiWindowFlags.None;
+        if (ImGui.BeginChild("已导入列表", Vector2.Zero, false, childFlags))
         {
+            if (morphPreview) ImGui.SetScrollY(listsScrollY);
             for (var i = 0; i < config.NeteaseLists.Count; i++)
             {
                 var entry = config.NeteaseLists[i];
@@ -119,13 +123,13 @@ internal sealed partial class OnlineSearch
                 var size = new Vector2(width, 34 * G);
                 ImGui.PushID(i);
                 if (ImGui.InvisibleButton("打开列表", size)) LoadCollection(entry.Kind, entry.Id);
-                if (ImGui.IsItemHovered()) ImGui.GetWindowDrawList().AddRectFilled(p, p + size, ImGui.GetColorU32(Raised), CardRadius);
+                if (!morphPreview && ImGui.IsItemHovered()) ImGui.GetWindowDrawList().AddRectFilled(p, p + size, ImGui.GetColorU32(Raised), CardRadius);
                 Label(p + new Vector2(6, 17) * G, 38 * G, entry.Kind == NeteaseKind.Album ? "专辑" : "歌单", Highlight);
                 Label(p + new Vector2(53, 17) * G, width - 56 * G, entry.Name, Ink);
-                Hint($"{entry.Name}\n网易云音乐 · {entry.Id}");
+                if (!morphPreview) Hint($"{entry.Name}\n网易云音乐 · {entry.Id}");
                 ImGui.SameLine();
                 if (IconButton("移除", FontAwesomeIcon.TrashAlt, "只移除本地列表记录，不影响原歌单和下载文件", 33)) ImGui.OpenPopup("移除记录");
-                if (ImGui.BeginPopup("移除记录"))
+                if (!morphPreview && ImGui.BeginPopup("移除记录"))
                 {
                     ImGui.PushTextWrapPos(290 * G);
                     ImGui.TextUnformatted($"从已导入列表中移除「{entry.Name}」？");
@@ -142,11 +146,12 @@ internal sealed partial class OnlineSearch
                 }
                 ImGui.PopID();
             }
+            if (!morphPreview) listsScrollY = ImGui.GetScrollY();
         }
         ImGui.EndChild();
     }
 
-    private void DrawCollectionTracks(NeteaseCollection list, Action<Track, int, bool, Action> drawRow, Action<Track?> select)
+    private void DrawCollectionTracks(NeteaseCollection list, Action<Track, int, bool, Action> drawRow, Action<Track?> select, bool morphPreview)
     {
         if (ImGui.Button("返回列表"))
         {
@@ -189,9 +194,11 @@ internal sealed partial class OnlineSearch
         if (list.Missing > 0) ImGui.TextDisabled($"有 {list.Missing} 首未公开或未能读取，已跳过。");
         if (listStatus.Length > 0) ImGui.TextDisabled(listStatus);
         ImGui.TextDisabled("播放源 · GD音乐台(music.gdstudio.xyz) · 仅供个人学习参考");
-        if (ImGui.BeginChild("导入曲目", Vector2.Zero))
+        var childFlags = morphPreview ? ImGuiWindowFlags.NoInputs | ImGuiWindowFlags.NoNav : ImGuiWindowFlags.None;
+        if (ImGui.BeginChild("导入曲目", Vector2.Zero, false, childFlags))
         {
-            if (resetListScroll) { ImGui.SetScrollY(0); resetListScroll = false; }
+            if (morphPreview) ImGui.SetScrollY(collectionScrollY);
+            else if (resetListScroll) { ImGui.SetScrollY(0); resetListScroll = false; }
             var end = Math.Min(list.Tracks.Length, (listPage + 1) * ListPageSize);
             for (int i = listPage * ListPageSize; i < end; i++)
             {
@@ -199,6 +206,7 @@ internal sealed partial class OnlineSearch
                 var row = i;
                 drawRow(track, i + 1, i == chosenRow, () => { chosenRow = row; select(track); });
             }
+            if (!morphPreview) collectionScrollY = ImGui.GetScrollY();
         }
         ImGui.EndChild();
     }

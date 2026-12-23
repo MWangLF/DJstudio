@@ -1,5 +1,6 @@
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Textures;
 using Dalamud.Interface.Textures.TextureWraps;
 using Dalamud.Plugin.Services;
 using DJstudio.Core.Sources;
@@ -12,10 +13,16 @@ internal sealed class AlbumCover(TrackSources sources, ITextureProvider textures
 {
     private (Track? Online, string? File) current;
     private CancellationTokenSource? cancellation;
-    private Task<IDalamudTextureWrap?>? loading;
+    private Task<(IDalamudTextureWrap? Texture, IDalamudTextureWrap? Blurred, Vector4? Ambient)>? loading;
     private IDalamudTextureWrap? texture;
+    private IDalamudTextureWrap? blurredBackdrop;
+    private Vector4? ambientColor;
+    internal ITextureProvider Textures => textures;
+    public IDalamudTextureWrap? Texture => texture;
+    public IDalamudTextureWrap? BlurredBackdrop => blurredBackdrop;
+    public Vector4? AmbientColor => ambientColor;
 
-    public void Draw(Track? track, string? file, float size)
+    public void Draw(Track? track, string? file, float size, bool lyricToggleHint = false)
     {
         var key = track?.Online != null ? (track, (string?)null) : ((Track?)null, track?.Id ?? file);
         if (current != key)
@@ -32,12 +39,17 @@ internal sealed class AlbumCover(TrackSources sources, ITextureProvider textures
         if (loading is { IsCompleted: true } done)
         {
             loading = null;
-            texture = done.GetAwaiter().GetResult();
+            (texture, blurredBackdrop, ambientColor) = done.GetAwaiter().GetResult();
         }
         var p = ImGui.GetCursorScreenPos();
         DrawTo(ImGui.GetWindowDrawList(), p, size);
         ImGui.Dummy(new Vector2(size));
-        if (current == default || !ImGui.IsItemHovered()) return;
+        if (!ImGui.IsItemHovered()) return;
+        if (current == default)
+        {
+            if (lyricToggleHint) Hint("点击展开 / 收起歌词预览");
+            return;
+        }
         BeginHint();
         if (texture != null)
         {
@@ -45,7 +57,7 @@ internal sealed class AlbumCover(TrackSources sources, ITextureProvider textures
             ImGui.Image(texture.Handle, new Vector2(texture.Width, texture.Height) * scale);
         }
         else ImGui.TextUnformatted(loading == null ? "暂无封面" : "正在读取封面…");
-        ImGui.TextDisabled("右键重新读取");
+        ImGui.TextDisabled(lyricToggleHint ? "左键展开 / 收起歌词 · 右键重新读取" : "右键重新读取");
         EndHint();
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Right)) Reset();
     }
@@ -67,19 +79,34 @@ internal sealed class AlbumCover(TrackSources sources, ITextureProvider textures
         }
     }
 
-    private async Task<IDalamudTextureWrap?> Load(Track? online, string? path, CancellationToken token)
+    private async Task<(IDalamudTextureWrap? Texture, IDalamudTextureWrap? Blurred, Vector4? Ambient)> Load(Track? online, string? path, CancellationToken token)
     {
+        IDalamudTextureWrap? tex = null;
+        IDalamudTextureWrap? blurredTex = null;
         try
         {
             await Task.Delay(180, token).ConfigureAwait(false);
             var bytes = online != null
                 ? await sources.GetOnlineCoverAsync(online, token).ConfigureAwait(false)
                 : CoverArt.ReadLocal(path!, token);
-            if (bytes == null || !CoverArt.IsSupported(bytes)) return null;
+            if (bytes == null || !CoverArt.IsSupported(bytes)) return default;
             token.ThrowIfCancellationRequested();
-            return await textures.CreateFromImageAsync(bytes, "DJstudio Cover", token).ConfigureAwait(false);
+            var (ambient, blurredRgba, blurSize) = CoverColorSampler.SampleAndBlur(bytes, blurSize: 96);
+            tex = await textures.CreateFromImageAsync(bytes, "DJstudio Cover", token).ConfigureAwait(false);
+            if (blurredRgba != null && blurSize > 0)
+            {
+                token.ThrowIfCancellationRequested();
+                blurredTex = await textures.CreateFromRawAsync(
+                    RawImageSpecification.Rgba32(blurSize, blurSize), blurredRgba, "DJstudio Blurred Cover", token).ConfigureAwait(false);
+            }
+            return (tex, blurredTex, ambient);
         }
-        catch (Exception) { return null; } // A bad picture must never interrupt playback or window drawing.
+        catch (Exception)
+        {
+            tex?.Dispose();
+            blurredTex?.Dispose();
+            return default;
+        } // A bad picture must never interrupt playback or window drawing.
     }
 
     public void Reset()
@@ -90,9 +117,16 @@ internal sealed class AlbumCover(TrackSources sources, ITextureProvider textures
         cancellation = null;
         texture?.Dispose();
         texture = null;
+        blurredBackdrop?.Dispose();
+        blurredBackdrop = null;
+        ambientColor = null;
         // A texture upload can finish after cancellation. Dispose that result, never display it.
         if (loading != null)
-            _ = loading.ContinueWith(t => t.Result?.Dispose(), CancellationToken.None,
+            _ = loading.ContinueWith(t =>
+                {
+                    t.Result.Texture?.Dispose();
+                    t.Result.Blurred?.Dispose();
+                }, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         loading = null;
     }

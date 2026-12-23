@@ -9,7 +9,11 @@ internal sealed partial class StudioWindow
     private void DrawLyricBindings()
     {
         ImGui.Separator();
+        ImGui.AlignTextToFramePadding();
         ImGui.TextColored(Highlight, "歌词绑定");
+        ImGui.SameLine();
+        if (Primary("实时编辑歌词")) OpenLyricEditor();
+        Hint("打开二级歌词编辑窗口，支持导入下载歌词或本地 .lrc，修改后保存到 DJstudio 文件夹并实时生效。");
         var song = selected ?? state.Current;
         if (song != null)
         {

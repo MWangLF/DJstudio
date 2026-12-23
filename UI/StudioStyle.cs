@@ -342,10 +342,20 @@ internal static class StudioStyle
     }
 
     private static readonly SecondaryOverlayAnimation Overlay = new();
+    private static readonly TooltipCardAnimation SubHintAnim = new();
     private static string activeTooltipText = "";
     private static string? requestedTooltipText;
     private static Vector2 requestedTooltipCursor;
     private static int requestedTooltipFrame = -1;
+    private static ulong activeSubHintOwner;
+    private static string activeSubHintText = "";
+    private static float activeSubHintWrap = 440f;
+    private static ulong requestedSubHintOwner;
+    private static string? requestedSubHintText;
+    private static RectF requestedSubHintRect;
+    private static float requestedSubHintWrap = 440f;
+    private static bool requestedSubHintSmoothPos;
+    private static int requestedSubHintFrame = -1;
     private static string cachedWrapText = "";
     private static float cachedWrapWidth, cachedWrapFontSize;
     private static string[] cachedWrapLines = [];
@@ -450,7 +460,7 @@ internal static class StudioStyle
         }
     }
 
-    public static void DrawTooltipCard(ImDrawListPtr draw, RectF rect, float bgAlpha, float textAlpha, string text)
+    public static void DrawTooltipCard(ImDrawListPtr draw, RectF rect, float bgAlpha, float textAlpha, string text, float wrapWidth = 440f)
     {
         var alpha = ImGui.GetStyle().Alpha;
         var effBg = bgAlpha * alpha;
@@ -463,7 +473,7 @@ internal static class StudioStyle
         if (effText > 0.005f && text.Length > 0)
         {
             draw.PushClipRect(rect.Min + new Vector2(1f, 1f), rect.Max - new Vector2(1f, 1f), false);
-            DrawTooltipText(draw, rect.Min + new Vector2(10, 8) * G, 440 * G, text, WithAlpha(Ink, effText));
+            DrawTooltipText(draw, rect.Min + new Vector2(10, 8) * G, wrapWidth * G, text, WithAlpha(Ink, effText));
             draw.PopClipRect();
         }
         draw.AddRect(rect.Min, rect.Max, ImGui.GetColorU32(WithAlpha(Edge, Edge.W * effBg)), rounding);
@@ -487,6 +497,16 @@ internal static class StudioStyle
         return MeasureTooltipRect(text, mouse);
     }
 
+    public static void RequestAnchoredTooltip(string text, RectF targetRect, uint ownerKey = 0, float wrapWidth = 320f, bool smoothPosition = true)
+    {
+        requestedSubHintOwner = (2UL << 32) | ownerKey;
+        requestedSubHintText = text;
+        requestedSubHintRect = targetRect;
+        requestedSubHintWrap = wrapWidth;
+        requestedSubHintSmoothPos = smoothPosition;
+        requestedSubHintFrame = ImGui.GetFrameCount();
+    }
+
     public static void CancelTooltip()
     {
         Overlay.CancelTooltip();
@@ -497,11 +517,16 @@ internal static class StudioStyle
     public static void CancelFloatingOverlays(bool clear = false)
     {
         Overlay.Cancel();
+        SubHintAnim.Cancel();
         requestedTooltipText = null;
         requestedTooltipFrame = -1;
+        requestedSubHintText = null;
+        requestedSubHintFrame = -1;
+        activeSubHintOwner = 0;
         if (clear)
         {
             activeTooltipText = "";
+            activeSubHintText = "";
             cachedWrapText = "";
             cachedWrapLines = [];
         }
@@ -514,6 +539,9 @@ internal static class StudioStyle
         var hasTooltipRequest = requestedTooltipFrame == frameCount && requestedTooltipText is { Length: > 0 } && !AnyComboVisible;
         var nextTooltipText = hasTooltipRequest ? requestedTooltipText! : null;
         requestedTooltipText = null;
+        var hasSubHintRequest = requestedSubHintFrame == frameCount && requestedSubHintText is { Length: > 0 };
+        var nextSubHintText = hasSubHintRequest ? requestedSubHintText! : null;
+        requestedSubHintText = null;
 
         if (Overlay.IsContextMenuOpen)
         {
@@ -535,41 +563,71 @@ internal static class StudioStyle
             Overlay.HideTooltip(dt);
         }
 
-        var frame = Overlay.CurrentFrame;
-        if (!frame.Visible) return;
-
-        var styleAlpha = ImGui.GetStyle().Alpha;
-        var bgAlpha = frame.BgAlpha * styleAlpha;
-        var rect = frame.Rect;
-        if (bgAlpha <= 0.005f || rect.Size.X <= 2f || rect.Size.Y <= 2f) return;
-
         var fg = ImGui.GetForegroundDrawList();
-        var rounding = 5 * G;
-        var shadowStrength = frame.Kind == SecondaryOverlayKind.ContextMenu ? 0.28f : 0.24f;
-        fg.AddRectFilled(rect.Min + new Vector2(0, 2.5f * G), rect.Max + new Vector2(0, 3.5f * G),
-            ImGui.GetColorU32(new Vector4(0, 0, 0, shadowStrength * bgAlpha)), rounding + G);
-        fg.AddRectFilled(rect.Min, rect.Max, ImGui.GetColorU32(WithAlpha(PopupBg, PopupBg.W * bgAlpha)), rounding);
-        fg.PushClipRect(rect.Min + new Vector2(1f, 1f), rect.Max - new Vector2(1f, 1f), false);
-
-        var tipAlpha = frame.TooltipAlpha * styleAlpha;
-        if (tipAlpha > 0.005f && activeTooltipText.Length > 0)
-            DrawTooltipText(fg, rect.Min + new Vector2(10, 8) * G, 440 * G, activeTooltipText, WithAlpha(Ink, tipAlpha));
-
-        var menuAlpha = frame.MenuAlpha * styleAlpha;
-        if (menuAlpha > 0.005f && drawMenuContent != null)
-            drawMenuContent(fg, rect, menuAlpha);
-
-        fg.PopClipRect();
-        fg.AddRect(rect.Min, rect.Max, ImGui.GetColorU32(WithAlpha(Edge, Edge.W * bgAlpha)), rounding);
-
-        if (menuSubHint is { Length: > 0 } && frame.MenuInteractive && !frame.Morphing)
+        var frame = Overlay.CurrentFrame;
+        if (frame.Visible)
         {
-            var subRect = MeasureTooltipRect(menuSubHint, ImGui.GetMousePos());
-            DrawTooltipCard(fg, subRect, 1f, 1f, menuSubHint);
+            var styleAlpha = ImGui.GetStyle().Alpha;
+            var bgAlpha = frame.BgAlpha * styleAlpha;
+            var rect = frame.Rect;
+            if (bgAlpha > 0.005f && rect.Size.X > 2f && rect.Size.Y > 2f)
+            {
+                var rounding = 5 * G;
+                var shadowStrength = frame.Kind == SecondaryOverlayKind.ContextMenu ? 0.28f : 0.24f;
+                fg.AddRectFilled(rect.Min + new Vector2(0, 2.5f * G), rect.Max + new Vector2(0, 3.5f * G),
+                    ImGui.GetColorU32(new Vector4(0, 0, 0, shadowStrength * bgAlpha)), rounding + G);
+                fg.AddRectFilled(rect.Min, rect.Max, ImGui.GetColorU32(WithAlpha(PopupBg, PopupBg.W * bgAlpha)), rounding);
+                fg.PushClipRect(rect.Min + new Vector2(1f, 1f), rect.Max - new Vector2(1f, 1f), false);
+
+                var tipAlpha = frame.TooltipAlpha * styleAlpha;
+                if (tipAlpha > 0.005f && activeTooltipText.Length > 0)
+                    DrawTooltipText(fg, rect.Min + new Vector2(10, 8) * G, 440 * G, activeTooltipText, WithAlpha(Ink, tipAlpha));
+
+                var menuAlpha = frame.MenuAlpha * styleAlpha;
+                if (menuAlpha > 0.005f && drawMenuContent != null)
+                    drawMenuContent(fg, rect, menuAlpha);
+
+                fg.PopClipRect();
+                fg.AddRect(rect.Min, rect.Max, ImGui.GetColorU32(WithAlpha(Edge, Edge.W * bgAlpha)), rounding);
+            }
         }
+
+        if (frame.Visible && menuSubHint is { Length: > 0 } && frame.MenuInteractive && !frame.Morphing)
+        {
+            const ulong menuOwner = 1UL << 32;
+            if (activeSubHintOwner != menuOwner)
+            {
+                SubHintAnim.Cancel();
+                activeSubHintOwner = menuOwner;
+            }
+            activeSubHintText = menuSubHint;
+            activeSubHintWrap = 440f;
+            var subRect = MeasureTooltipRect(menuSubHint, ImGui.GetMousePos());
+            SubHintAnim.Show(subRect, dt, smoothPosition: false);
+        }
+        else if (nextSubHintText != null)
+        {
+            if (activeSubHintOwner != requestedSubHintOwner)
+            {
+                SubHintAnim.Cancel();
+                activeSubHintOwner = requestedSubHintOwner;
+            }
+            activeSubHintText = nextSubHintText;
+            activeSubHintWrap = requestedSubHintWrap;
+            SubHintAnim.Show(requestedSubHintRect, dt, requestedSubHintSmoothPos);
+        }
+        else
+        {
+            SubHintAnim.Hide(dt);
+            if (!SubHintAnim.Visible) activeSubHintOwner = 0;
+        }
+
+        var subFrame = SubHintAnim.CurrentFrame;
+        if (subFrame.Visible && activeSubHintText.Length > 0)
+            DrawTooltipCard(fg, subFrame.Rect, subFrame.BgAlpha, subFrame.TextAlpha, activeSubHintText, wrapWidth: activeSubHintWrap);
     }
 
-    public static bool Combo(string label, ref int index, string[] items, float width, bool highlight = false)
+    public static bool Combo(string label, ref int index, string[] items, float width, bool highlight = false, string[]? itemHints = null)
     {
         var key = ImGui.GetID(label);
         if (!Combos.TryGetValue(key, out var entry)) Combos[key] = entry = new();
@@ -577,7 +635,7 @@ internal static class StudioStyle
         var dt = Math.Clamp(ImGui.GetIO().DeltaTime, 0f, 0.05f);
         var visibleEnd = label.IndexOf("##", StringComparison.Ordinal);
         var visibleLabel = visibleEnd < 0 ? label : label[..visibleEnd];
-        var changed = AnimatedCombo(label, key, ref index, items, MathF.Max(1f, width), entry.Anim, dt, highlight);
+        var changed = AnimatedCombo(label, key, ref index, items, MathF.Max(1f, width), entry.Anim, dt, highlight, itemHints);
         if (visibleLabel.Length > 0)
         {
             ImGui.SameLine(0f, ImGui.GetStyle().ItemInnerSpacing.X);
@@ -587,7 +645,7 @@ internal static class StudioStyle
         return changed;
     }
 
-    private static bool AnimatedCombo(string id, uint key, ref int index, string[] items, float width, ComboPopupAnimation anim, float dt, bool highlight = false)
+    private static bool AnimatedCombo(string id, uint key, ref int index, string[] items, float width, ComboPopupAnimation anim, float dt, bool highlight = false, string[]? itemHints = null)
     {
         var preview = (uint)index < items.Length ? items[index] : "";
         var pos = ImGui.GetCursorScreenPos();
@@ -772,6 +830,25 @@ internal static class StudioStyle
             }
             fg.PopClipRect();
             fg.AddRect(popupRect.Min, popupRect.Max, ImGui.GetColorU32(WithAlpha(Edge, Edge.W * alpha)), rounding);
+            if (anim.IsOpen && hoveredIndex >= 0 && itemHints != null && hoveredIndex < itemHints.Length &&
+                itemHints[hoveredIndex] is { Length: > 0 } itemHint)
+            {
+                var (_, tipSize) = WrapTooltipLines(itemHint, 320 * G);
+                var pad = 6 * G;
+                var tipX = popupRect.Min.X - pad - tipSize.X;
+                if (tipX < pad)
+                {
+                    tipX = popupRect.Max.X + pad;
+                    if (display.X > 0f && tipX + tipSize.X > display.X - pad)
+                        tipX = Math.Clamp(popupRect.Min.X - pad - tipSize.X, pad, MathF.Max(pad, display.X - tipSize.X - pad));
+                }
+                var rowTop = popupRect.Min.Y + padY + hoveredIndex * h - scrollY;
+                var tipY = rowTop + (h - tipSize.Y) * 0.5f;
+                if (display.Y > 0f)
+                    tipY = Math.Clamp(tipY, pad, MathF.Max(pad, display.Y - tipSize.Y - pad));
+                RequestAnchoredTooltip(itemHint, new(new(tipX, tipY), new(tipX + tipSize.X, tipY + tipSize.Y)),
+                    ownerKey: key, wrapWidth: 320f, smoothPosition: true);
+            }
         }
 
         return changed;

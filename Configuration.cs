@@ -37,6 +37,25 @@ public sealed class Configuration : IPluginConfiguration
     public Dictionary<string, string> LyricFiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> DownloadLyricKeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string CommonLyricFile { get; set; } = "";
+    public Core.Lyrics.LyricPreviewLayout LyricPreviewLayout { get; set; } = Core.Lyrics.LyricPreviewLayout.Standard;
+    public Core.Lyrics.LyricPreviewStyle LyricPreviewStyle { get; set; } = Core.Lyrics.LyricPreviewStyle.AmbientVinyl;
+    public bool FloatingLyricsEnabled { get; set; }
+    public bool FloatingLyricsLocked { get; set; }
+    public bool FloatingLyricsAlwaysOnTop { get; set; } = true;
+    public string FloatingLyricsFont { get; set; } = "msyh";
+    public int FloatingLyricsFontSize { get; set; } = 24;
+    public Core.Lyrics.FloatingLyricWeight FloatingLyricsWeight { get; set; } = Core.Lyrics.FloatingLyricWeight.Regular;
+    public Core.Lyrics.FloatingLyricOutline FloatingLyricsOutline { get; set; } = Core.Lyrics.FloatingLyricOutline.Outlined;
+    public Core.Lyrics.FloatingLyricLineMode FloatingLyricsLineMode { get; set; } = Core.Lyrics.FloatingLyricLineMode.DualLine;
+    public Core.Lyrics.FloatingLyricOrientation FloatingLyricsOrientation { get; set; } = Core.Lyrics.FloatingLyricOrientation.Horizontal;
+    public Core.Lyrics.FloatingLyricAlignment FloatingLyricsAlignment { get; set; } = Core.Lyrics.FloatingLyricAlignment.Center;
+    public Core.Lyrics.FloatingLyricColorPreset FloatingLyricsColorPreset { get; set; } = Core.Lyrics.FloatingLyricColorPreset.StudioPurple;
+    public uint FloatingLyricsPlayedRgba { get; set; } = Core.Lyrics.FloatingLyricPalette.DefaultPlayedRgba;
+    public uint FloatingLyricsUnplayedRgba { get; set; } = Core.Lyrics.FloatingLyricPalette.DefaultUnplayedRgba;
+    public float? FloatingLyricsPosX { get; set; }
+    public float? FloatingLyricsPosY { get; set; }
+    public float? FloatingLyricsWidth { get; set; }
+    public float? FloatingLyricsHeight { get; set; }
 
     internal string BindingKey(Track track) => track.Online == null && DownloadLyricKeys.TryGetValue(track.Id, out var key)
         ? key : track.LyricKey;

@@ -9,6 +9,8 @@ public sealed partial class TimedLyrics
     public sealed record Line(int StartMs, string Text);
     private readonly Line[] lines;
     private readonly int advanceMs;
+    public IReadOnlyList<Line> Lines => lines;
+    public int OffsetMs => advanceMs;
 
     private TimedLyrics(Line[] lines, int advanceMs)
     {
@@ -60,10 +62,26 @@ public sealed partial class TimedLyrics
         return new(entries.OrderBy(x => x.Key).Select(x => new Line(x.Key, x.Value)).ToArray(), offset);
     }
 
-    public (Line? Line, double Fraction) At(double seconds, int adjustmentMs)
+    public static bool TryParse(string text, out TimedLyrics? lyrics, out string? error)
+    {
+        try
+        {
+            lyrics = Parse(text ?? "");
+            error = null;
+            return true;
+        }
+        catch (InvalidDataException ex)
+        {
+            lyrics = null;
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    public int IndexAt(double seconds, int adjustmentMs)
     {
         if (!double.IsFinite(seconds) || seconds < 0)
-            return default;
+            return -1;
         var time = Math.Round(seconds * 1000) + advanceMs + adjustmentMs;
         var low = 0;
         var high = lines.Length;
@@ -74,10 +92,22 @@ public sealed partial class TimedLyrics
             else high = mid;
         }
         if (low == 0 || lines[low - 1].Text.Length == 0)
-            return default;
-        var current = lines[low - 1];
+            return -1;
+        var index = low - 1;
+        var current = lines[index];
         var end = low < lines.Length ? lines[low].StartMs : current.StartMs + 8000;
-        return time < end ? (current, (time - current.StartMs) / (end - current.StartMs)) : default;
+        return time < end ? index : -1;
+    }
+
+    public (Line? Line, double Fraction) At(double seconds, int adjustmentMs)
+    {
+        var index = IndexAt(seconds, adjustmentMs);
+        if (index < 0)
+            return default;
+        var time = Math.Round(seconds * 1000) + advanceMs + adjustmentMs;
+        var current = lines[index];
+        var end = index + 1 < lines.Length ? lines[index + 1].StartMs : current.StartMs + 8000;
+        return (current, (time - current.StartMs) / (end - current.StartMs));
     }
 
     public static async Task<TimedLyrics> LoadAsync(string path, CancellationToken token)

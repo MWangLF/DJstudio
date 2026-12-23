@@ -457,7 +457,7 @@ public sealed class WindowModeTransition
 {
     public enum Target { None, Mini, Main }
 
-    public const float Duration = 0.21f;
+    public const float Duration = 0.26f;
 
     private BezierTween blend;
 
@@ -472,6 +472,14 @@ public sealed class WindowModeTransition
     public RectF MiniRect { get; private set; }
     public RectF CurrentRect => RectF.Lerp(MainRect, MiniRect, MiniBlend);
     public float MiniBlend => blend.Current;
+    public float MainContentAlpha
+    {
+        get
+        {
+            var open = Math.Clamp((1f - MiniBlend - 0.10f) / 0.90f, 0f, 1f);
+            return open * open;
+        }
+    }
 
     public void Start(Target destination, RectF from, RectF to)
     {
@@ -864,5 +872,96 @@ public sealed class SecondaryOverlayAnimation
         }
 
         return default;
+    }
+}
+
+/// <summary>
+/// Unified cubic-Bezier animator for anchored or secondary tooltip cards (dropdown item hints, menu sub-hints).
+/// Matches SecondaryOverlayAnimation's open/close/resize feel and optionally eases position between sibling items.
+/// </summary>
+public sealed class TooltipCardAnimation
+{
+    public const float OpenDuration = 0.14f;
+    public const float CloseDuration = 0.12f;
+    public const float TransitionDuration = 0.14f;
+
+    public readonly record struct Frame(bool Visible, RectF Rect, float BgAlpha, float TextAlpha);
+
+    private bool isOpen;
+    private BezierTween visibility, posX, posY, width, height;
+
+    public bool IsOpen => isOpen;
+    public bool Visible => isOpen || visibility.Current > 0.002f;
+    public Frame CurrentFrame => ComputeFrame();
+
+    public void Show(RectF targetRect, float dt, bool smoothPosition = true)
+    {
+        var w = MathF.Max(1f, targetRect.Size.X);
+        var h = MathF.Max(1f, targetRect.Size.Y);
+        if (!Visible)
+        {
+            posX.Snap(targetRect.Min.X);
+            posY.Snap(targetRect.Min.Y);
+            width.Snap(w);
+            height.Snap(h);
+            visibility.ResetFrom(0f, 1f, OpenDuration);
+            isOpen = true;
+        }
+        else
+        {
+            if (!isOpen)
+                visibility.ResetFrom(visibility.Current, 1f, OpenDuration);
+            isOpen = true;
+            if (smoothPosition)
+            {
+                posX.Step(targetRect.Min.X, dt, TransitionDuration, CurveMode.EaseOut);
+                posY.Step(targetRect.Min.Y, dt, TransitionDuration, CurveMode.EaseOut);
+            }
+            else
+            {
+                posX.Snap(targetRect.Min.X);
+                posY.Snap(targetRect.Min.Y);
+            }
+            width.Step(w, dt, TransitionDuration, CurveMode.EaseOut);
+            height.Step(h, dt, TransitionDuration, CurveMode.EaseOut);
+        }
+        visibility.Step(1f, dt, OpenDuration, CurveMode.EaseOut);
+    }
+
+    public void Hide(float dt)
+    {
+        if (!Visible) return;
+        if (isOpen)
+        {
+            isOpen = false;
+            if (visibility.Current > 0.002f)
+                visibility.ResetFrom(visibility.Current, 0f, CloseDuration);
+        }
+        var p = visibility.Step(0f, dt, CloseDuration, CurveMode.EaseInOut);
+        if (visibility.Settled || p <= 0.002f)
+            Cancel();
+    }
+
+    public void Cancel()
+    {
+        isOpen = false;
+        visibility.Snap(0f);
+        posX.Clear();
+        posY.Clear();
+        width.Clear();
+        height.Clear();
+    }
+
+    private Frame ComputeFrame()
+    {
+        var p = visibility.Current;
+        if (!isOpen && p <= 0.002f) return default;
+        var scaleX = float.Lerp(0.95f, 1f, p);
+        var scaleY = float.Lerp(0.86f, 1f, p);
+        var offsetY = (1f - p) * -3f;
+        var min = new Vector2(posX.Current, posY.Current + offsetY);
+        var size = new Vector2(MathF.Max(1f, width.Current * scaleX), MathF.Max(1f, height.Current * scaleY));
+        var alpha = Math.Clamp(p / 0.65f, 0f, 1f);
+        return new(true, new(min, min + size), alpha, alpha);
     }
 }

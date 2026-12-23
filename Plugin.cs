@@ -68,12 +68,17 @@ public sealed class Plugin : IDalamudPlugin
         window = new StudioWindow(config, () => pluginInterface.SavePluginConfig(config), local, sources, musicHttp, playback,
             actions, replacement, publisher, anchoredAction, music, titles, pulsar, log,
             new EmotePicker(new EmoteCatalog(data), textures, lifetime.Token), new ModPathPicker(browse, lifetime.Token),
-            new AlbumCover(sources, textures, lifetime.Token), lifetime.Token);
+            new AlbumCover(sources, textures, lifetime.Token), pluginInterface.UiBuilder, lifetime.Token);
         windows.AddWindow(window);
         windows.AddWindow(window.Mini);
         windows.AddWindow(window.Transition);
+        windows.AddWindow(window.LyricEditor);
+        windows.AddWindow(window.FloatingLyrics);
 
-        commands.AddHandler(Command, new CommandInfo((_, _) => Open()) { HelpMessage = "打开 DJstudio。" });
+        commands.AddHandler(Command, new CommandInfo((_, args) => HandleCommand(args))
+        {
+            HelpMessage = "打开 DJstudio。可用参数：lyrics（开关悬浮歌词）、lock / unlock（锁定/解锁悬浮歌词）。",
+        });
         framework.Update += music.Update;
         framework.Update += pulsar.Update;
         framework.Update += titles.Update;
@@ -83,6 +88,25 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     private void Open() => window.RequestOpen();
+
+    private void HandleCommand(string args)
+    {
+        switch (args.Trim().ToLowerInvariant())
+        {
+            case "lyrics" or "float" or "floating":
+                window.ToggleFloatingLyrics();
+                break;
+            case "lock":
+                window.SetFloatingLyricsLocked(true);
+                break;
+            case "unlock":
+                window.SetFloatingLyricsLocked(false);
+                break;
+            default:
+                Open();
+                break;
+        }
+    }
     private void OpenPenumbraMod(string directory) => window.OpenPenumbraMod(directory);
 
     private void Draw()

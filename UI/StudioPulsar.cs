@@ -1,5 +1,6 @@
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
 using DJstudio.Game;
@@ -10,8 +11,36 @@ namespace DJstudio.UI;
 internal sealed partial class StudioWindow
 {
     private readonly PulsarSender pulsar;
+    private static readonly string[] PlaybackModeDescriptions =
+    [
+        "本地预听：仅在本机播放，不影响游戏内动作或角色音乐。",
+        "锚定替换：通过 Penumbra 将曲目写入动作/表情音乐，切歌时自动重绘并触发绑定动作。",
+        "Pulsar：通过 Lightless 向已配对并允许同步的伙伴广播当前音乐与进度。",
+    ];
     private static readonly string[] Orders = ["顺序播放", "随机播放", "列表循环", "单曲循环"];
+    private static readonly string[] OrderDescriptions =
+    [
+        "顺序播放：按队列顺序播放，本轮全部播完后停止。",
+        "随机播放：打乱本轮剩余曲目，每项播放一次后停止。",
+        "列表循环：按队列顺序循环播放列表中的全部曲目。",
+        "单曲循环：重复循环播放当前曲目。",
+    ];
     private static readonly string[] BroadcastSources = ["DJstudio 队列", "foobar2000 · Beefweb"];
+
+    private static string PlaybackModeHint(PlaybackMode mode)
+    {
+        var idx = (int)mode;
+        return (uint)idx < PlaybackModeDescriptions.Length ? PlaybackModeDescriptions[idx] : PlaybackModeDescriptions[0];
+    }
+
+    private static string OrderHint(PlayOrder order, PlaybackMode mode)
+    {
+        var idx = (int)order;
+        var desc = (uint)idx < OrderDescriptions.Length ? OrderDescriptions[idx] : OrderDescriptions[0];
+        return mode == PlaybackMode.Anchored
+            ? desc + "\n锚定模式：切入或退出单曲循环会重新生成 SCD 并重播当前动作。"
+            : desc;
+    }
     private bool showPulsarSettings;
     private string beefwebPassword = "";
 
@@ -118,14 +147,14 @@ internal sealed partial class StudioWindow
         var left = width - 132 * G;
 
         ImGui.SetCursorScreenPos(start + new Vector2(left, mid - h - 2 * G));
-        if (Combo("##播放模式", ref mode, PlaybackModes, 118 * G, highlight: true))
+        if (Combo("##播放模式", ref mode, PlaybackModes, 118 * G, highlight: true, itemHints: PlaybackModeDescriptions))
         {
             if (mode == (int)PlaybackMode.Local) DeactivateAnchoredMode("已恢复本地预听。");
             else if (mode == (int)PlaybackMode.Pulsar) ImGui.OpenPopup("广播确认");
             else if (collectionQuery != null) queueStatus = "正在核对当前角色的配置集，请稍后重试。";
             else TryEnableAnchoredFromQueue(snapshot.Current);
         }
-        Hint("本地预听仅自己收听。锚定替换使用动作音乐。Pulsar 通过 Lightless 广播。");
+        Hint(PlaybackModeHint(snapshot.Mode));
         DrawBroadcastConfirmation();
         ImGui.SetCursorScreenPos(start + new Vector2(left, mid + 2 * G));
         if (snapshot.External)
@@ -135,7 +164,34 @@ internal sealed partial class StudioWindow
             return;
         }
         var order = (int)snapshot.Order;
-        if (Combo("##播放顺序", ref order, Orders, 118 * G)) SetPlaybackOrder((PlayOrder)order);
-        Hint(snapshot.Mode == PlaybackMode.Anchored ? "切入或退出单曲循环会重新生成 SCD 并重播当前动作。" : "随机播放会打乱本轮剩余曲目，每项播放一次。");
+        if (Combo("##播放顺序", ref order, Orders, 118 * G, itemHints: OrderDescriptions)) SetPlaybackOrder((PlayOrder)order);
+        Hint(OrderHint((PlayOrder)order, snapshot.Mode));
+    }
+
+    private static void DrawModeSelectorsVisual(ImDrawListPtr draw, PlaybackSnapshot snapshot, RectF rect, float midY, float alpha)
+    {
+        if (alpha <= 0.01f) return;
+        var h = ImGui.GetFrameHeight();
+        var w = 118 * G;
+        var x = rect.Max.X - 132 * G;
+        var modePos = new Vector2(x, midY - h - 2 * G);
+        var modeLabel = PlaybackModes[(int)snapshot.Mode];
+        draw.AddRectFilled(modePos, modePos + new Vector2(w, h), ImGui.GetColorU32(WithAlpha(Tint, Tint.W * alpha)), 4 * G);
+        Label(draw, modePos + new Vector2(9 * G, h * 0.5f), MathF.Max(0f, w - 28 * G), modeLabel, WithAlpha(Highlight, alpha));
+        Icon(draw, FontAwesomeIcon.ChevronDown, modePos + new Vector2(w - 13 * G, h * 0.5f), WithAlpha(Highlight, alpha));
+
+        var orderPos = new Vector2(x, midY + 2 * G);
+        if (snapshot.External)
+        {
+            draw.AddRectFilled(orderPos, orderPos + new Vector2(w, h), ImGui.GetColorU32(WithAlpha(Raised, Raised.W * alpha)), 4 * G);
+            var textW = ImGui.CalcTextSize("Beefweb").X;
+            Label(draw, new Vector2(orderPos.X + MathF.Max(4 * G, (w - textW) * 0.5f), orderPos.Y + h * 0.5f), w - 8 * G, "Beefweb", WithAlpha(Ink, alpha));
+            return;
+        }
+        var frameBg = new Vector4(0x2E / 255f, 0x2E / 255f, 0x36 / 255f, alpha);
+        var orderLabel = (uint)snapshot.Order < Orders.Length ? Orders[(int)snapshot.Order] : "";
+        draw.AddRectFilled(orderPos, orderPos + new Vector2(w, h), ImGui.GetColorU32(frameBg), 4 * G);
+        Label(draw, orderPos + new Vector2(9 * G, h * 0.5f), MathF.Max(0f, w - 28 * G), orderLabel, WithAlpha(Ink, alpha));
+        Icon(draw, FontAwesomeIcon.ChevronDown, orderPos + new Vector2(w - 13 * G, h * 0.5f), WithAlpha(Muted, alpha));
     }
 }

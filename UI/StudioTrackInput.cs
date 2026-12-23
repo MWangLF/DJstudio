@@ -49,7 +49,7 @@ internal sealed partial class StudioWindow
         drewLocal = drewRecent = drewQueue = false;
         activeZone = DropZone.None;
 
-        var blocked = ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopupId) || AnyComboOpen || IsContextMenuOpen;
+        var blocked = ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopupId) || AnyComboOpen || IsContextMenuOpen || LyricPreviewVisible;
         if (pressedTrack is { List: SongList.Queue } held && held.QueueId == state.CurrentItem?.Id ||
             blocked || ImGui.IsKeyPressed(ImGuiKey.Escape, false) || ImGui.IsMouseClicked(ImGuiMouseButton.Left) ||
             !ImGui.IsMouseDown(ImGuiMouseButton.Left) && !ImGui.IsMouseReleased(ImGuiMouseButton.Left))

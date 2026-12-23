@@ -17,12 +17,22 @@ public static class MusicStorage
     public static string DownloadDirectory(string folder, bool gd) => string.IsNullOrWhiteSpace(folder)
         ? "" : Path.Combine(Root(folder), "Downloads", gd ? "GD音乐台" : "其他音源");
 
+    public static string LyricsDirectory(string folder) => string.IsNullOrWhiteSpace(folder)
+        ? "" : Path.Combine(Root(folder), "Lyrics");
+
     public static void EnsureDirectory(string folder, bool gd)
     {
         var root = Root(folder);
         EnsureFolder(root);
         EnsureFolder(Path.Combine(root, "Downloads"));
         EnsureFolder(DownloadDirectory(folder, gd));
+    }
+
+    public static void EnsureLyricsDirectory(string folder)
+    {
+        var root = Root(folder);
+        EnsureFolder(root);
+        EnsureFolder(LyricsDirectory(folder));
     }
 
     // Check each managed component before creating anything beneath it.

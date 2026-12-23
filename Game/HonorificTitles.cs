@@ -23,18 +23,25 @@ internal sealed class HonorificTitles : IDisposable
     private readonly ICallGateSubscriber<object> disposing;
     private readonly TemporaryTitle title;
     private readonly LyricSource lyrics;
+    private readonly LiveLyricsTracker live = new();
     private SongCaption? caption;
     private (Track Track, CaptionMode Mode)? current;
     private ulong actor;
     private int reset;
     private int resume;
+    private int seenFileVersion;
     private long nextUpdate;
     private long nextProbe;
+    private long nextFileCheck;
+    private string? observedFile;
+    private DateTime? observedWriteUtc;
     private bool available;
     private bool verifiedReader;
     public string Connection { get; private set; } = "正在检测 Honorific…";
     public string? Preview { get; private set; }
     public string Status { get; private set; } = "";
+    public string? EffectiveLyricPath { get; private set; }
+    public bool IsLiveActive { get; private set; }
 
     public HonorificTitles(IDalamudPluginInterface pi, IObjectTable objects, IPluginLog log,
         Configuration config, CharacterMusic music, PlaybackQueue playback, PulsarSender pulsar, TrackSources sources)
@@ -61,6 +68,14 @@ internal sealed class HonorificTitles : IDisposable
 
     public bool Superseded => title.Superseded;
     public void ResumeSync() => Interlocked.Exchange(ref resume, 1);
+    public void SetLiveLyrics(string? primaryPath, string? secondaryPath, TimedLyrics? parsed) =>
+        live.SetLive(primaryPath, secondaryPath, parsed);
+    public void ClearLiveLyrics() => live.ClearLive();
+    public void NotifyFileChanged(string? path) => live.NotifyFileChanged(path);
+    internal bool TryGetLiveLyrics(string? effectivePath, out TimedLyrics? parsed) =>
+        live.TryGetLive(effectivePath, out parsed);
+    internal bool ConsumeLiveFileChanged(string? effectivePath, ref int seenVersion) =>
+        live.ConsumeReloadNeeded(effectivePath, ref seenVersion);
 
     public void Update(IFramework framework)
     {
@@ -105,27 +120,47 @@ internal sealed class HonorificTitles : IDisposable
                     title.Release(now);
                 if (current != null)
                     Reload();
+                EffectiveLyricPath = null;
+                IsLiveActive = false;
                 Status = "等待播放音乐";
                 return;
             }
+            var bindingKey = config.BindingKey(song.Track);
+            string? binding = null;
+            if (config.TitleMode != CaptionMode.Song &&
+                !config.LyricFiles.TryGetValue(bindingKey, out binding) &&
+                config.CommonLyricFile.Length > 0)
+                binding = config.CommonLyricFile;
+            var effectiveFile = config.TitleMode == CaptionMode.Song
+                ? null
+                : binding ?? (song.Track.Online == null ? Path.ChangeExtension(song.Track.Id, ".lrc") : null);
+            EffectiveLyricPath = effectiveFile;
+
             var key = (song.Track, config.TitleMode);
-            if (key != current)
+            var forceReload = live.ConsumeReloadNeeded(effectiveFile, ref seenFileVersion);
+            if (!forceReload && effectiveFile != null && now >= nextFileCheck)
             {
-                caption = new SongCaption(song.Track.Title, config.TitleMode, stripArtist: song.Track.Online == null);
+                nextFileCheck = now + 1000;
+                forceReload = HasExternalFileChanged(effectiveFile);
+            }
+            if (key != current || forceReload)
+            {
+                if (key != current)
+                    caption = new SongCaption(song.Track.Title, config.TitleMode, stripArtist: song.Track.Online == null);
                 if (config.TitleMode == CaptionMode.Song)
                     lyrics.Select(null, null);
                 else
-                {
-                    var bindingKey = config.BindingKey(song.Track);
-                    if (!config.LyricFiles.TryGetValue(bindingKey, out var binding) && config.CommonLyricFile.Length > 0)
-                        binding = config.CommonLyricFile;
-                    lyrics.Select(null, binding, song.Track);
-                }
+                    lyrics.Select(null, binding, song.Track, force: forceReload);
+                RecordObservedWrite(effectiveFile);
                 current = key;
             }
             lyrics.Poll();
-            Preview = caption!.Render(lyrics.Lyrics, song.Seconds, config.LyricAdvanceMs);
-            Status = lyrics.Status;
+            TimedLyrics? liveLyrics = null;
+            var hasLive = config.TitleMode != CaptionMode.Song && live.TryGetLive(effectiveFile, out liveLyrics);
+            IsLiveActive = hasLive;
+            var activeLyrics = hasLive ? liveLyrics : lyrics.Lyrics;
+            Preview = caption!.Render(activeLyrics, song.Seconds, config.LyricAdvanceMs);
+            Status = hasLive ? $"实时编辑 · {Path.GetFileName(effectiveFile)}" : lyrics.Status;
             if (available)
             {
                 title.Show(Preview, now, resumeNow);
@@ -152,7 +187,37 @@ internal sealed class HonorificTitles : IDisposable
         current = null;
         caption = null;
         Preview = null;
+        IsLiveActive = false;
+        observedFile = null;
+        observedWriteUtc = null;
         lyrics.Select(null, null);
+    }
+
+    private void RecordObservedWrite(string? file)
+    {
+        observedFile = file;
+        observedWriteUtc = TryGetWriteUtc(file);
+    }
+
+    private bool HasExternalFileChanged(string file)
+    {
+        var stamp = TryGetWriteUtc(file);
+        if (!string.Equals(observedFile, file, StringComparison.OrdinalIgnoreCase))
+        {
+            observedFile = file;
+            observedWriteUtc = stamp;
+            return false;
+        }
+        if (stamp == observedWriteUtc) return false;
+        observedWriteUtc = stamp;
+        return true;
+    }
+
+    private static DateTime? TryGetWriteUtc(string? file)
+    {
+        if (string.IsNullOrWhiteSpace(file)) return null;
+        try { return File.Exists(file) ? File.GetLastWriteTimeUtc(file) : null; }
+        catch (Exception) { return null; }
     }
 
     public void Dispose()

@@ -217,16 +217,28 @@ internal static class LibraryFolderTests
         Require(MathF.Abs(miniRect.Size.X - 440f) < 1e-3f && MathF.Abs(miniRect.Max.Y - mainRect.Max.Y) < 1e-3f,
             "default mini rect aligns to main bottom strip");
         winTrans.Start(WindowModeTransition.Target.Mini, mainRect, miniRect);
-        Require(!winTrans.Step(WindowModeTransition.Duration * 0.5f), "window transition mid-flight");
+        Require(MathF.Abs(winTrans.MainContentAlpha - 1f) < 1e-4f, "main content starts fully visible when shrinking to mini");
+        Require(!winTrans.Step(WindowModeTransition.Duration * 0.15f), "window transition early shrink");
+        var earlyShrinkAlpha = winTrans.MainContentAlpha;
+        Require(earlyShrinkAlpha > 0.05f && earlyShrinkAlpha < 0.95f, "main content fades out during shrink");
+        Require(!winTrans.Step(WindowModeTransition.Duration * 0.35f), "window transition mid-flight");
         var midWin = winTrans.CurrentRect;
         var midBlend = winTrans.MiniBlend;
-        Require(midBlend > 0.75f && midBlend < 1f && midWin.Size.X < (888f + 440f) * 0.5f,
-            "window transition eases quickly via cubic Bezier");
+        var midAlpha = winTrans.MainContentAlpha;
+        Require(midBlend > 0.75f && midBlend < 1f && midWin.Size.X < (888f + 440f) * 0.5f && midAlpha < earlyShrinkAlpha,
+            "window transition eases quickly via cubic Bezier while fading content out");
         winTrans.Start(WindowModeTransition.Target.Main, miniRect, mainRect);
-        Require(MathF.Abs(winTrans.CurrentRect.Size.X - midWin.Size.X) < 1e-2f && MathF.Abs(winTrans.MiniBlend - midBlend) < 1e-4f,
-            "reversing window transition preserves exact visual rect and shared-element blend");
-        Require(winTrans.Step(WindowModeTransition.Duration) && !winTrans.Active && winTrans.CompletedTarget == WindowModeTransition.Target.Main,
-            "reversed window transition completes into main target");
+        Require(MathF.Abs(winTrans.CurrentRect.Size.X - midWin.Size.X) < 1e-2f &&
+            MathF.Abs(winTrans.MiniBlend - midBlend) < 1e-4f &&
+            MathF.Abs(winTrans.MainContentAlpha - midAlpha) < 1e-4f,
+            "reversing window transition preserves exact visual rect, shared-element blend and content alpha");
+        Require(!winTrans.Step(WindowModeTransition.Duration * 0.45f), "expanding window transition mid-flight");
+        Require(winTrans.MainContentAlpha > midAlpha && winTrans.MainContentAlpha < 1f,
+            "main content fades in smoothly while expanding back to main");
+        Require(winTrans.Step(WindowModeTransition.Duration) && !winTrans.Active &&
+            winTrans.CompletedTarget == WindowModeTransition.Target.Main &&
+            MathF.Abs(winTrans.MainContentAlpha - 1f) < 1e-4f,
+            "reversed window transition completes into main target at full content alpha");
 
         // Verify unified SecondaryOverlayAnimation: cursor positioning, tooltip open/resize/close, tooltip->menu morph, mutual exclusion.
         var overlay = new SecondaryOverlayAnimation();
@@ -285,6 +297,43 @@ internal static class LibraryFolderTests
             "context-menu-to-tooltip morph settles cleanly");
         overlay.HideTooltip(SecondaryOverlayAnimation.TooltipCloseDuration * 2f);
         Require(!overlay.Visible && overlay.Kind == SecondaryOverlayKind.None, "tooltip closes cleanly");
+
+        // Verify TooltipCardAnimation: anchored dropdown item hints and menu sub-hints ease open/move/resize/close.
+        var cardAnim = new TooltipCardAnimation();
+        var cardA = new RectF(new(300f, 400f), new(520f, 444f));
+        var cardB = new RectF(new(260f, 430f), new(520f, 496f));
+        cardAnim.Show(cardA, TooltipCardAnimation.OpenDuration * 0.15f, smoothPosition: true);
+        var cardOpening = cardAnim.CurrentFrame;
+        Require(cardOpening.Visible && cardOpening.BgAlpha > 0f && cardOpening.BgAlpha < 1f &&
+            MathF.Abs(cardOpening.Rect.Min.X - cardA.Min.X) < 1e-3f && cardOpening.Rect.Size.Y < cardA.Size.Y,
+            "TooltipCardAnimation snaps initial origin and fades/scales in without flying from zero");
+        cardAnim.Show(cardA, TooltipCardAnimation.OpenDuration, smoothPosition: true);
+        var cardSettledA = cardAnim.CurrentFrame;
+        Require(MathF.Abs(cardSettledA.BgAlpha - 1f) < 1e-3f && MathF.Abs(cardSettledA.Rect.Size.X - cardA.Size.X) < 1e-2f,
+            "TooltipCardAnimation settles cleanly at first item rect");
+        cardAnim.Show(cardB, TooltipCardAnimation.TransitionDuration * 0.35f, smoothPosition: true);
+        var cardMid = cardAnim.CurrentFrame;
+        Require(cardMid.Rect.Min.X < cardA.Min.X && cardMid.Rect.Min.X > cardB.Min.X &&
+            cardMid.Rect.Min.Y > cardA.Min.Y && cardMid.Rect.Min.Y < cardB.Min.Y &&
+            cardMid.Rect.Size.X > cardA.Size.X && cardMid.Rect.Size.X < cardB.Size.X &&
+            cardMid.Rect.Size.Y > cardA.Size.Y && cardMid.Rect.Size.Y < cardB.Size.Y,
+            "TooltipCardAnimation eases both position and size smoothly between sibling options");
+        cardAnim.Show(cardB, TooltipCardAnimation.TransitionDuration, smoothPosition: true);
+        var cardSettledB = cardAnim.CurrentFrame;
+        Require(MathF.Abs(cardSettledB.Rect.Min.Y - cardB.Min.Y) < 1e-2f &&
+            MathF.Abs(cardSettledB.Rect.Size.Y - cardB.Size.Y) < 1e-2f,
+            "TooltipCardAnimation settles at next item rect");
+        cardAnim.Show(cardA, TooltipCardAnimation.TransitionDuration * 0.35f, smoothPosition: false);
+        var cardCursorMode = cardAnim.CurrentFrame;
+        Require(MathF.Abs(cardCursorMode.Rect.Min.X - cardA.Min.X) < 1e-2f &&
+            cardCursorMode.Rect.Size.Y < cardB.Size.Y && cardCursorMode.Rect.Size.Y > cardA.Size.Y,
+            "TooltipCardAnimation with smoothPosition=false tracks cursor instantly while easing size");
+        cardAnim.Hide(TooltipCardAnimation.CloseDuration * 0.4f);
+        var cardClosing = cardAnim.CurrentFrame;
+        Require(cardClosing.Visible && !cardAnim.IsOpen && cardClosing.BgAlpha > 0f && cardClosing.BgAlpha < 1f,
+            "TooltipCardAnimation fades out smoothly on Hide");
+        cardAnim.Hide(TooltipCardAnimation.CloseDuration * 2f);
+        Require(!cardAnim.Visible, "TooltipCardAnimation finishes hiding cleanly");
 
         Console.WriteLine("PASS: manual ordering, filtered moves, refresh, cubic-Bezier drag/bubble/section/overlay/window animations and zero-jump rebase");
     }

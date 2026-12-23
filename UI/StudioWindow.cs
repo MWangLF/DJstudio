@@ -1,6 +1,8 @@
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
 using Dalamud.Interface.ImGuiFileDialog;
+using Dalamud.Interface.ManagedFontAtlas;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
 using DJstudio.Audio;
@@ -87,12 +89,14 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private readonly AlbumCover cover;
     public Window Mini { get; }
     public Window Transition { get; }
+    public Window LyricEditor { get; }
     private int openRequested;
     private bool focusOnOpen;
 
     public StudioWindow(Configuration config, Action save, LocalTrackSource local, TrackSources sources, MusicHttp http, PlaybackQueue playback,
         ActionSoundCatalog actions, ActionReplacement replacement, PenumbraPublisher penumbra, AnchoredAction anchoredAction,
-        CharacterMusic music, HonorificTitles titles, PulsarSender pulsar, IPluginLog log, EmotePicker emotePicker, ModPathPicker modPaths, AlbumCover cover, CancellationToken lifetime) : base("DJstudio")
+        CharacterMusic music, HonorificTitles titles, PulsarSender pulsar, IPluginLog log, EmotePicker emotePicker, ModPathPicker modPaths,
+        AlbumCover cover, IUiBuilder uiBuilder, CancellationToken lifetime) : base("DJstudio")
     {
         this.config = config;
         this.save = save;
@@ -134,9 +138,11 @@ internal sealed partial class StudioWindow : Window, IDisposable
         scdOverrideVolume = config.ScdOverrideVolume;
         scdVolume = Math.Clamp(config.ScdVolume <= 0 ? 1.0f : config.ScdVolume, 0.1f, 2.0f);
         this.cover = cover;
-        mainContentFade.Snap(1f);
         Mini = new MiniWindow(this);
         Transition = new TransitionWindow(this);
+        LyricEditor = new LyricEditorWindow(this);
+        InitLyricPreview(uiBuilder.FontAtlas);
+        InitFloatingLyrics(uiBuilder);
         Flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
         AllowClickthrough = AllowPinning = AllowBackgroundBlur = false;
         DisableFadeInFadeOut = true;
@@ -149,6 +155,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
 
     public void Poll()
     {
+        state = playback.Snapshot();
         var dt = Math.Clamp(ImGui.GetIO().DeltaTime, 0f, 0.05f);
         var open = Interlocked.Exchange(ref openRequested, 0) != 0;
         if (Interlocked.Exchange(ref penumbraDirectoryRequested, null) is { } requestedDirectory)
@@ -162,14 +169,18 @@ internal sealed partial class StudioWindow : Window, IDisposable
             pendingSwitchToMain = false;
             SwitchToMain();
         }
+        if (pendingSwitchToMini)
+        {
+            pendingSwitchToMini = false;
+            BeginMiniMorph();
+        }
         if (open)
         {
-            if (Mini.IsOpen || closingToMini || modeTransition.Active && modeTransition.Destination == WindowModeTransition.Target.Mini)
+            if (Mini.IsOpen || pendingSwitchToMini || modeTransition.Active && modeTransition.Destination == WindowModeTransition.Target.Mini)
                 SwitchToMain();
             else if (!(modeTransition.Active && modeTransition.Destination == WindowModeTransition.Target.Main))
             {
-                closingToMini = false;
-                mainContentFade.Snap(1f);
+                pendingSwitchToMini = false;
                 DisableWindowSounds = false;
                 Transition.IsOpen = false;
                 Mini.IsOpen = false;
@@ -180,25 +191,12 @@ internal sealed partial class StudioWindow : Window, IDisposable
                     RefreshCollection();
             }
         }
-        if (closingToMini)
-        {
-            var a = mainContentFade.Step(0f, dt, MainContentFadeOutDuration);
-            if (!IsOpen || mainContentFade.Settled || a <= 0.01f)
-            {
-                closingToMini = false;
-                mainContentFade.Snap(0f);
-                BeginMiniMorph();
-            }
-        }
-        else if (IsOpen && !mainContentFade.Settled)
-        {
-            mainContentFade.Step(1f, dt, MainContentFadeInDuration);
-        }
         if (modeTransition.Active && modeTransition.Step(dt))
         {
             Transition.IsOpen = false;
             if (modeTransition.CompletedTarget == WindowModeTransition.Target.Mini)
             {
+                CloseLyricPreview(immediate: true);
                 Mini.IsOpen = true;
                 focusMini = true;
             }
@@ -206,24 +204,26 @@ internal sealed partial class StudioWindow : Window, IDisposable
             {
                 IsOpen = true;
                 focusOnOpen = true;
-                mainContentFade.ResetFrom(0f, 1f, MainContentFadeInDuration);
                 if (config.CollectionId != Guid.Empty && collectionQuery == null && collection?.Id != config.CollectionId)
                     RefreshCollection();
             }
         }
         if (!IsOpen)
         {
-            CancelAllCombos();
-            if (!Mini.IsOpen) CancelFloatingOverlays();
+            if (!LyricEditor.IsOpen) CancelAllCombos();
+            if (!Mini.IsOpen && !LyricEditor.IsOpen && !FloatingLyrics.IsOpen) CancelFloatingOverlays();
             else OverlayAnim.CloseContextMenu();
         }
-        else if (!closingToMini && !modeTransition.Active)
+        else if (!pendingSwitchToMini && !modeTransition.Active)
         {
             DisableWindowSounds = false;
         }
         if (!IsOpen && !Mini.IsOpen && !Transition.IsOpen && !modeTransition.Active) cover.Reset();
         online.PollCollection();
         PollDownload();
+        PollLyricEditor();
+        PollLyricPreview(dt);
+        PollFloatingLyrics(dt);
         if (replacement.LastPublished is { } last && !ReferenceEquals(savedPublication, last))
         {
             savedPublication = last;
@@ -297,7 +297,16 @@ internal sealed partial class StudioWindow : Window, IDisposable
 
     public void DrawDialogs()
     {
-        if (!IsOpen && !Mini.IsOpen) return;
+        if (config.FloatingLyricsEnabled && config.FloatingLyricsLocked)
+            DrawLockedFloatingLyrics();
+        if (!IsOpen && !Mini.IsOpen && !LyricEditor.IsOpen && !FloatingLyrics.IsOpen) return;
+        Push();
+        try
+        {
+            EndComboFrame();
+            EndFloatingOverlays(IsOpen ? DrawTrackMenuOverlayContent : null, IsOpen ? activeMenuSubHint : null);
+        }
+        finally { Pop(); }
         Push(dialog: true);
         try { dialogs.Draw(); }
         finally { Pop(); }
@@ -310,6 +319,12 @@ internal sealed partial class StudioWindow : Window, IDisposable
     public override void PreDraw()
     {
         Push();
+        if (pendingMainRect is { } rect)
+        {
+            ImGui.SetNextWindowPos(rect.Min, ImGuiCond.Always);
+            ImGui.SetNextWindowSize(rect.Size, ImGuiCond.Always);
+            pendingMainRect = null;
+        }
         if (!focusOnOpen)
             return;
         focusOnOpen = false;
@@ -321,6 +336,9 @@ internal sealed partial class StudioWindow : Window, IDisposable
 
     public void Dispose()
     {
+        DisposeLyricEditor();
+        DisposeLyricPreview();
+        DisposeFloatingLyrics();
         CancelAllCombos(clear: true);
         CancelFloatingOverlays(clear: true);
         cover.Reset();
@@ -340,7 +358,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
 
     private void DrawActions()
     {
-        if (!requestedCollection)
+        if (!morphRendering && !requestedCollection)
             RefreshCollection();
 
         var effectiveTrack = actionTrack ?? state.Current ?? selected;
@@ -353,7 +371,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
 
         ImGui.BeginDisabled(publication is not null);
         ImGui.BeginDisabled(discovery is not null || inspection is not null);
-        if (penumbraDirectoryToBrowse is { } directory)
+        if (!morphRendering && penumbraDirectoryToBrowse is { } directory)
         {
             modPaths.Open(directory);
             penumbraDirectoryToBrowse = null;
@@ -462,7 +480,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
         if (actionStatus.Length > 0)
             ImGui.TextWrapped(actionStatus);
 
-        if (emotePicker.Draw() is { } chosenEmote)
+        if (!morphRendering && emotePicker.Draw() is { } chosenEmote)
         {
             emote = true;
             actionId = checked((int)chosenEmote.Id);
@@ -471,7 +489,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
             audioIndex = 0;
             FindSelectedAction();
         }
-        if (modPaths.Draw() is { } path)
+        if (!morphRendering && modPaths.Draw() is { } path)
         {
             candidates = [];
             customTimelinePath = "";
@@ -558,7 +576,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
         ImGui.EndDisabled();
         ImGui.PushTextWrapPos(0);
         ImGui.TextUnformatted(config.MusicCacheFolder.Length == 0 ? "未选择文件夹" : MusicStorage.Root(config.MusicCacheFolder));
-        ImGui.TextDisabled("在所选位置建立 DJstudio 文件夹。Cache 保存最近播放，Downloads 保存手动下载的歌曲。更换位置不搬移旧文件。");
+        ImGui.TextDisabled("在所选位置建立 DJstudio 文件夹。Cache 保存最近播放，Downloads 保存手动下载的歌曲，Lyrics 保存编辑后的歌词。更换位置不搬移旧文件。");
         ImGui.SetNextItemWidth(115 * G);
         if (ImGui.InputInt("保留最近播放的歌曲数", ref cacheLimit, 1, 5))
             cacheLimit = Math.Clamp(cacheLimit, 0, MusicCache.MaximumSongs);
@@ -583,6 +601,31 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private bool DrawAnimatedSection(string id, string label, Action drawContent, bool? forceOpen = null, bool scrollToHeader = false,
         ImGuiTreeNodeFlags headerFlags = ImGuiTreeNodeFlags.None)
     {
+        if (morphRendering)
+        {
+            var hasAnim = sections.TryGetValue(id, out var existing);
+            var isOpen = hasAnim ? existing!.IsOpen : headerFlags.HasFlag(ImGuiTreeNodeFlags.DefaultOpen);
+            ImGui.SetNextItemOpen(isOpen, ImGuiCond.Always);
+            ImGui.CollapsingHeader(label, headerFlags);
+            if (!isOpen && (!hasAnim || existing!.Progress <= 0.002f)) return false;
+            if (!hasAnim || existing!.Progress >= 0.998f)
+            {
+                drawContent();
+                return true;
+            }
+            var h = existing.VisibleHeight;
+            var alpha = ImGui.GetStyle().Alpha;
+            ImGui.PushStyleVar(ImGuiStyleVar.Alpha, alpha * existing.ContentAlpha);
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+            var previewFlags = ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse |
+                               ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoInputs;
+            var visible = ImGui.BeginChild($"##anim_sec_{id}", new Vector2(0, h), false, previewFlags);
+            ImGui.PopStyleVar();
+            if (visible) drawContent();
+            ImGui.EndChild();
+            ImGui.PopStyleVar();
+            return isOpen;
+        }
         if (forceOpen.HasValue) ImGui.SetNextItemOpen(forceOpen.Value);
         var open = ImGui.CollapsingHeader(label, headerFlags);
         if (scrollToHeader) ImGui.SetScrollHereY(0f);
@@ -621,16 +664,16 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private void DrawSettings()
     {
         ImGui.Separator();
-        bool? openSources = showSourceEditor ? true : showCache ? false : null;
-        if (showSourceEditor)
+        bool? openSources = !morphRendering && showSourceEditor ? true : !morphRendering && showCache ? false : null;
+        if (!morphRendering && showSourceEditor)
         {
             ImGui.SetScrollY(0);
             showSourceEditor = false;
         }
         DrawAnimatedSection("settings_sources", "联网音源管理", () => sourceEditor.Draw(), openSources);
 
-        bool? openCache = showCache ? true : null;
-        if (showCache)
+        bool? openCache = !morphRendering && showCache ? true : null;
+        if (!morphRendering && showCache)
         {
             ImGui.SetScrollY(0);
             showCache = false;
@@ -640,9 +683,9 @@ internal sealed partial class StudioWindow : Window, IDisposable
         DrawAnimatedSection("settings_audio", "音频转换", () =>
             ImGui.TextWrapped("内置音频编解码，无需 FFmpeg。支持 MP3、OGG Vorbis、WAV、AIFF，以及系统支持的 FLAC / M4A / AAC / WMA。输出 48 kHz Vorbis 或模板原生 MS ADPCM。"));
 
-        var scrollPulsar = showPulsarSettings;
-        bool? openPulsar = showPulsarSettings ? true : null;
-        showPulsarSettings = false;
+        var scrollPulsar = !morphRendering && showPulsarSettings;
+        bool? openPulsar = scrollPulsar ? true : null;
+        if (!morphRendering) showPulsarSettings = false;
         DrawAnimatedSection("settings_pulsar", "Pulsar 设置", DrawPulsarSettings, openPulsar, scrollToHeader: scrollPulsar);
 
         if (settingsStatus.Length != 0) ImGui.TextWrapped(settingsStatus);
@@ -685,6 +728,11 @@ internal sealed partial class StudioWindow : Window, IDisposable
         ImGui.TextDisabled("游戏音频仅跟随 DJstudio 当前替换的音轨。Pulsar 不受本地预听开关影响。");
         ImGui.TextDisabled("仅临时修改本机角色称号。其他同步插件可能将称号分享给他人。");
         DrawLyricBindings();
+        var scrollFloating = !morphRendering && showFloatingSettings;
+        bool? openFloating = scrollFloating ? true : null;
+        if (!morphRendering) showFloatingSettings = false;
+        DrawAnimatedSection("lyrics_floating", "悬浮歌词设置", DrawFloatingLyricsSettings, openFloating,
+            scrollToHeader: scrollFloating, headerFlags: ImGuiTreeNodeFlags.DefaultOpen);
         if (enabled)
         {
             ImGui.TextUnformatted($"预览 · {titles.Preview ?? "—"}");

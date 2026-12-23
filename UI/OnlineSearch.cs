@@ -27,6 +27,7 @@ internal sealed partial class OnlineSearch : IDisposable
     private Track? selected;
     private SearchPage? results;
     private bool resetScroll;
+    private float resultsScrollY;
     private CancellationTokenSource? cancellation;
     private Task<(SearchPage? Page, string Message)>? pending;
 
@@ -53,9 +54,9 @@ internal sealed partial class OnlineSearch : IDisposable
         sourceIndex = Math.Max(0, Array.FindIndex(options, x => x.Id == config.DefaultMusicSource));
     }
 
-    public bool Draw(Action<Track, int, bool, Action> drawRow, Action<Track?> select)
+    public bool Draw(Action<Track, int, bool, Action> drawRow, Action<Track?> select, bool morphPreview = false)
     {
-        if (pending is { IsCompleted: true } task)
+        if (!morphPreview && pending is { IsCompleted: true } task)
         {
             (results, status) = task.GetAwaiter().GetResult();
             pending = null;
@@ -66,7 +67,7 @@ internal sealed partial class OnlineSearch : IDisposable
         DrawCollectionHeader(select);
         if (showCollections)
         {
-            DrawCollections(drawRow, select);
+            DrawCollections(drawRow, select, morphPreview);
             return false;
         }
         var manage = DrawFilters(select);
@@ -74,9 +75,12 @@ internal sealed partial class OnlineSearch : IDisposable
         if (results is { } data)
             DrawPagination(data, select);
 
-        if (ImGui.BeginChild("##onlineResults", Vector2.Zero))
+        var childFlags = morphPreview ? ImGuiWindowFlags.NoInputs | ImGuiWindowFlags.NoNav : ImGuiWindowFlags.None;
+        if (ImGui.BeginChild("##onlineResults", Vector2.Zero, false, childFlags))
         {
-            if (resetScroll)
+            if (morphPreview)
+                ImGui.SetScrollY(resultsScrollY);
+            else if (resetScroll)
             {
                 ImGui.SetScrollY(0);
                 resetScroll = false;
@@ -93,9 +97,10 @@ internal sealed partial class OnlineSearch : IDisposable
                     drawRow(song, i + 1, selected == song, () => select(selected = song));
                 }
             }
+            if (!morphPreview) resultsScrollY = ImGui.GetScrollY();
         }
         ImGui.EndChild();
-        return manage;
+        return !morphPreview && manage;
     }
 
     private bool DrawFilters(Action<Track?> select)

@@ -12,12 +12,13 @@ public sealed class LyricSource(Func<Track, CancellationToken, Task<string?>>? f
     public bool Loading => loading != null;
     public TimedLyrics? Lyrics { get; private set; }
     public string Status { get; private set; } = "";
+    public string? ActiveFilePath => path;
 
-    public void Select(string? audio, string? binding, Track? track = null)
+    public void Select(string? audio, string? binding, Track? track = null, bool force = false)
     {
         var remote = binding == null && track?.Online != null ? track : null;
         var next = binding ?? (remote == null ? Path.ChangeExtension(track?.Id ?? audio, ".lrc") : null);
-        if (remote == online && string.Equals(next, path, StringComparison.OrdinalIgnoreCase))
+        if (!force && remote == online && string.Equals(next, path, StringComparison.OrdinalIgnoreCase))
             return;
         Dispose();
         if (next == null && remote == null)
