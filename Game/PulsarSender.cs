@@ -1,6 +1,7 @@
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
 using Dalamud.Plugin.Services;
+using DJstudio.Core;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
 
@@ -22,8 +23,10 @@ internal sealed class PulsarSender : IDisposable
     private string? commandError;
     private Task? command;
     private CancellationTokenSource? control;
+    private string statusKey = "sender.off";
+    private string? dynamicStatus;
     public bool Ready => lightless.HasFunction && changed.SubscriptionCount > 0;
-    public string Status { get; private set; } = "未开启广播";
+    public string Status => dynamicStatus ?? I18n.T(statusKey);
     public BeefwebSnapshot? External => beefweb?.Current;
     public string? CommandError => commandError;
     public bool Busy => command is { IsCompleted: false };
@@ -49,7 +52,8 @@ internal sealed class PulsarSender : IDisposable
         queue.UsePlayer(true, beefweb != null);
         running = true;
         nextProbe = nextUpdate = 0;
-        Status = "正在检查同步服务…";
+        dynamicStatus = null;
+        statusKey = "sender.checking";
     }
 
     public void End()
@@ -66,7 +70,8 @@ internal sealed class PulsarSender : IDisposable
         beefweb = null;
         command = null;
         commandError = null;
-        Status = "未开启广播";
+        dynamicStatus = null;
+        statusKey = "sender.off";
     }
 
     public void Control(string action, long epoch, double? seconds = null)
@@ -105,7 +110,8 @@ internal sealed class PulsarSender : IDisposable
             if (!Ready)
             {
                 broadcast.Clear();
-                Status = "等待 Lightless 同步接口";
+                dynamicStatus = null;
+                statusKey = "sender.waiting_ll";
                 return;
             }
             if (now >= nextProbe)
@@ -116,7 +122,8 @@ internal sealed class PulsarSender : IDisposable
             if (conflict)
             {
                 broadcast.Clear(false);
-                Status = "原版 Pulsar 正在广播，请先停止其广播";
+                dynamicStatus = null;
+                statusKey = "sender.pulsar_conflict";
                 return;
             }
             var external = External;
@@ -129,13 +136,14 @@ internal sealed class PulsarSender : IDisposable
             else if (external == null && queue.LocalPosition() is { WavePath: { } wav, Seconds: double pos, Duration: double total } local)
                 frame = new(wav, local.Track.Title, local.Playing, pos, total, local.Epoch);
             broadcast.Update(frame);
-            Status = frame == null && external != null ? external.Status : broadcast.Status;
+            dynamicStatus = frame == null && external != null ? external.Status : broadcast.Status;
         }
         catch (Exception)
         {
             conflict = true;
             broadcast.Clear(false);
-            Status = "同步接口暂不可用";
+            dynamicStatus = null;
+            statusKey = "sender.unavail";
         }
     }
 

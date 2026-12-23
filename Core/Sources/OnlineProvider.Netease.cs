@@ -5,7 +5,7 @@ namespace DJstudio.Core.Sources;
 
 public sealed partial class OnlineProvider
 {
-    private readonly bool builtInGd = settings == OnlineSource.BuiltIn;
+    private readonly bool builtInGd = (settings with { Name = "" }) == (OnlineSource.BuiltIn with { Name = "" });
     private long nextGdAttempt;
     public bool NeteaseFallbackActive => Environment.TickCount64 < Interlocked.Read(ref nextGdAttempt);
 
@@ -39,7 +39,7 @@ public sealed partial class OnlineProvider
         var response = Parse(text);
         if (Field(response.RootElement, "code") == "200") return response;
         response.Dispose();
-        throw new InvalidDataException("网易云音乐备用接口暂时不可用，请稍后再试。");
+        throw new InvalidDataException(I18n.T("netease.err_fallback_unavail"));
     }
 
     private async Task<SearchPage> SearchNeteaseAsync(string query, int bitrate, int page, CancellationToken token)
@@ -72,7 +72,7 @@ public sealed partial class OnlineProvider
         }
         if (tracks.Count == 0 && !(hasCount && count <= offset) &&
             (songs.ValueKind != JsonValueKind.Array || songs.GetArrayLength() > 0))
-            throw new InvalidDataException("网易云音乐备用接口未返回有效的歌曲列表。");
+            throw new InvalidDataException(I18n.T("netease.err_fallback_list"));
         var more = tracks.Count > 0 && page < 1000 && (hasCount ? offset + PageSize < count : songs.GetArrayLength() >= PageSize);
         return new SearchPage(tracks, more) { UsedNeteaseFallback = true };
     }
@@ -81,16 +81,16 @@ public sealed partial class OnlineProvider
 
     private async Task<string> NeteaseAudioAsync(Track track, CancellationToken token)
     {
-        if (!ValidSongId(track.Id)) throw new InvalidDataException("无效的网易云歌曲编号，请重新搜索。");
+        if (!ValidSongId(track.Id)) throw new InvalidDataException(I18n.T("netease.err_bad_id"));
         var bitrate = Math.Clamp(track.Online!.Bitrate, 128, 999) * 1000;
         using var response = await NeteaseAsync($"song/enhance/player/url?ids=%5B{track.Id}%5D&br={bitrate}", token).ConfigureAwait(false);
         var item = Find(response.RootElement, "data.0");
         if (Field(item, "id") != track.Id || Field(item, "code") != "200" ||
             Find(item, "freeTrialInfo").ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) ||
             Field(item, "url", 8192) is not { Length: > 0 } url)
-            throw new InvalidDataException(http.DirectNeteaseFallback
-                ? "网易云未提供完整播放地址，请更换曲目或音质。"
-                : "网易云未提供完整播放地址。可勾选「备用线路不使用系统代理」后重试，或更换曲目。");
+            throw new InvalidDataException(I18n.T(http.DirectNeteaseFallback
+                ? "netease.err_no_url_direct"
+                : "netease.err_no_url_proxy"));
         return SecureMediaUrl(url);
     }
 

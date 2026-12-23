@@ -1,6 +1,7 @@
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
 using Dalamud.Plugin.Services;
+using DJstudio.Core;
 using DJstudio.Core.Lyrics;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
@@ -37,9 +38,14 @@ internal sealed class HonorificTitles : IDisposable
     private DateTime? observedWriteUtc;
     private bool available;
     private bool verifiedReader;
-    public string Connection { get; private set; } = "正在检测 Honorific…";
+    private bool probed;
+    private (uint Major, uint Minor, bool Available)? apiInfo;
+    public string Connection => !probed ? I18n.T("honorific.checking")
+        : apiInfo is not { } api ? I18n.T("honorific.missing")
+        : I18n.T(api.Available ? "honorific.api_ok" : "honorific.api_old", api.Major, api.Minor);
+    private LocalizedText status;
     public string? Preview { get; private set; }
-    public string Status { get; private set; } = "";
+    public string Status => status.Resolve();
     public string? EffectiveLyricPath { get; private set; }
     public bool IsLiveActive { get; private set; }
 
@@ -98,18 +104,19 @@ internal sealed class HonorificTitles : IDisposable
             }
             if (now >= nextProbe)
             {
+                probed = true;
                 available = false;
-                Connection = "未连接 Honorific，请在卫月中安装并启用";
+                apiInfo = null;
                 if (version.HasFunction && read.HasFunction && set.HasAction && clear.HasAction)
                 {
                     var api = version.InvokeFunc();
                     available = api.Major == 3;
-                    Connection = $"Honorific API {api.Major}.{api.Minor}" + (available ? " · 已连接" : " · 需要 API 3");
+                    apiInfo = (api.Major, api.Minor, available);
                     if (!verifiedReader && available && id != 0)
                     {
                         _ = read.InvokeFunc();
                         verifiedReader = true;
-                        log.Information($"Honorific API {api.Major}.{api.Minor} 已连接，称号读取成功。");
+                        log.Information($"Honorific API {api.Major}.{api.Minor} connected and title reader verified.");
                     }
                 }
                 nextProbe = now + 5000;
@@ -122,7 +129,7 @@ internal sealed class HonorificTitles : IDisposable
                     Reload();
                 EffectiveLyricPath = null;
                 IsLiveActive = false;
-                Status = "等待播放音乐";
+                status = I18n.L("queue.lyrics_waiting");
                 return;
             }
             var bindingKey = config.BindingKey(song.Track);
@@ -160,18 +167,18 @@ internal sealed class HonorificTitles : IDisposable
             IsLiveActive = hasLive;
             var activeLyrics = hasLive ? liveLyrics : lyrics.Lyrics;
             Preview = caption!.Render(activeLyrics, song.Seconds, config.LyricAdvanceMs);
-            Status = hasLive ? $"实时编辑 · {Path.GetFileName(effectiveFile)}" : lyrics.Status;
+            status = hasLive ? I18n.L("preview.live_status", Path.GetFileName(effectiveFile)) : LocalizedText.FromFunc(() => lyrics.Status);
             if (available)
             {
                 title.Show(Preview, now, resumeNow);
                 if (title.Superseded)
-                    Status = "检测到其他自定义称号，已暂停同步。原称号恢复后将自动继续，也可手动恢复。";
+                    status = I18n.L("honorific.superseded");
             }
         }
         catch (Exception ex)
         {
-            log.Warning(ex, "DJstudio 无法同步 Honorific 称号");
-            Status = "称号更新失败，稍后重试";
+            log.Warning(ex, "DJstudio failed to sync Honorific title");
+            status = I18n.L("honorific.update_failed");
             nextUpdate = nextProbe = now + 5000;
         }
     }

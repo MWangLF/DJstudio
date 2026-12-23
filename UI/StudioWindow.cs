@@ -6,12 +6,14 @@ using Dalamud.Interface.ManagedFontAtlas;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
 using DJstudio.Audio;
+using DJstudio.Core;
 using DJstudio.Core.Audio;
 using DJstudio.Core.Mods;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
 using DJstudio.Game;
 using DJstudio.Penumbra;
+using static DJstudio.Core.I18n;
 using static DJstudio.UI.StudioStyle;
 
 namespace DJstudio.UI;
@@ -19,16 +21,17 @@ namespace DJstudio.UI;
 internal sealed partial class StudioWindow : Window, IDisposable
 {
     private const int PageSize = 60;
+    private const int AudioTypeCount = 7;
     private const string FileFilter = ".mp3,.ogg,.wav,.flac,.aac,.m4a,.opus,.aiff,.aif,.wma,.wv";
-    private static readonly string[] AudioTypeLabels =
+    private static string[] AudioTypeLabels() =>
     [
-        "跟随模板（不修改）",
-        "背景音乐 / 乐曲 (BGM，压低原背景音乐)",
-        "背景音乐 (标准 BGM)",
-        "音效 (SE)",
-        "语音 (Voice)",
-        "系统音 (System)",
-        "环境音 (Ambient)",
+        T("action.audio_follow"),
+        T("action.audio_bgm_duck"),
+        T("action.audio_bgm"),
+        T("action.audio_se"),
+        T("action.audio_voice"),
+        T("action.audio_system"),
+        T("action.audio_ambient"),
     ];
     private readonly Configuration config;
     private readonly Action save;
@@ -45,7 +48,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private ActionReplacement.PublishedMusic? savedPublication;
     private readonly CharacterMusic music;
     private readonly HonorificTitles titles;
-    private static readonly string[] TitleModes = ["仅歌名", "同步歌词", "歌名 + 歌词"];
+    private static string[] TitleModes() => [T("lyrics.mode_song"), T("lyrics.mode_lyrics"), T("lyrics.mode_both")];
     private readonly ActionSoundCatalog actions;
     private readonly ActionReplacement replacement;
     private readonly PenumbraPublisher penumbra;
@@ -59,19 +62,19 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private string? penumbraDirectoryToBrowse;
     private IReadOnlyList<Track> tracks = [];
     private IReadOnlyList<SoundCandidate> candidates = [];
-    private Task<string>? import;
+    private Task<LocalizedText>? import;
     private Task<IReadOnlyList<SoundCandidate>>? discovery;
     private Task<TemplateInspection>? inspection;
     private Task<CollectionChoice>? collectionQuery;
-    private Task<string>? publication;
+    private Task<LocalizedText>? publication;
     private CancellationTokenSource? publicationCancellation;
     private Track? selected; // Last song chosen in either library.
     private CollectionChoice? collection;
     private AnchoredBinding? activeAnchored;
     private string filter = "";
-    private string libraryStatus = "";
-    private string queueStatus = "";
-    private string actionStatus = "";
+    private LocalizedText libraryStatus;
+    private LocalizedText queueStatus;
+    private LocalizedText actionStatus;
     private string settingsStatus = "";
     private string scdPath;
     private string customTimelinePath;
@@ -134,7 +137,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
         emote = config.Emote;
         this.pulsar = pulsar;
         scdLoop = config.PlaybackOrder.HasValue ? config.PlaybackOrder == PlayOrder.RepeatOne : config.ScdLoop;
-        scdAudioType = Math.Clamp(config.ScdAudioType, 0, AudioTypeLabels.Length - 1);
+        scdAudioType = Math.Clamp(config.ScdAudioType, 0, AudioTypeCount - 1);
         scdOverrideVolume = config.ScdOverrideVolume;
         scdVolume = Math.Clamp(config.ScdVolume <= 0 ? 1.0f : config.ScdVolume, 0.1f, 2.0f);
         this.cover = cover;
@@ -263,15 +266,15 @@ internal sealed partial class StudioWindow : Window, IDisposable
                     audioIndex = audio;
                 }
                 return result.Count == 0
-                    ? "没有识别到声音引用。可点「创建音频路径」为此动作新建，或从 Penumbra 选路径。"
-                    : $"找到 {result.Count} 项声音引用。";
+                    ? L("action.discovery_none")
+                    : L("action.discovery_found", result.Count);
             });
         }
         if (inspection is { IsCompleted: true } inspectionTask)
         {
             inspection = null;
             actionStatus = ReadResult(inspectionTask, info =>
-                $"{info.SourceLabel} · {info.Audio.Codec} · {info.Audio.Channels} 声道 · {info.Audio.SampleRate} Hz");
+                L("action.inspect_result", info.SourceLabel, info.Audio.Codec, info.Audio.Channels, info.Audio.SampleRate));
         }
         if (collectionQuery is { IsCompleted: true } collectionTask)
         {
@@ -280,10 +283,8 @@ internal sealed partial class StudioWindow : Window, IDisposable
             {
                 collection = result;
                 if (result.Id == Guid.Empty)
-                    return result.Name;
-                return result.IndividualSet
-                    ? "已读取当前角色的配置集。"
-                    : "已读取当前角色使用的配置集（与默认配置集共享，可直接使用）。";
+                    return result.NameKey != null ? L(result.NameKey) : LocalizedText.FromLiteral(result.Name);
+                return L(result.IndividualSet ? "action.collection_indiv" : "action.collection_shared");
             });
         }
         if (publication is { IsCompleted: true } publicationTask)
@@ -304,6 +305,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
         try
         {
             EndComboFrame();
+            EndMarqueeFrame();
             EndFloatingOverlays(IsOpen ? DrawTrackMenuOverlayContent : null, IsOpen ? activeMenuSubHint : null);
         }
         finally { Pop(); }
@@ -340,6 +342,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
         DisposeLyricPreview();
         DisposeFloatingLyrics();
         CancelAllCombos(clear: true);
+        CancelAllMarquees(clear: true);
         CancelFloatingOverlays(clear: true);
         cover.Reset();
         CancelDownload();
@@ -347,12 +350,12 @@ internal sealed partial class StudioWindow : Window, IDisposable
         dialogs.Reset();
     }
 
-    private (int Id, bool Emote, string Name)? displayAction;
+    private (int Id, bool Emote, string Lang, string Name)? displayAction;
 
     private string ActionName()
     {
-        if (displayAction is not { } current || current.Id != actionId || current.Emote != emote)
-            displayAction = (actionId, emote, actions.DisplayName(actionId, emote));
+        if (displayAction is not { } current || current.Id != actionId || current.Emote != emote || current.Lang != CurrentLanguage)
+            displayAction = (actionId, emote, CurrentLanguage, actions.DisplayName(actionId, emote));
         return displayAction.Value.Name;
     }
 
@@ -363,11 +366,11 @@ internal sealed partial class StudioWindow : Window, IDisposable
 
         var effectiveTrack = actionTrack ?? state.Current ?? selected;
         ImGui.SameLine();
-        if (ImGui.SmallButton("重新选歌")) currentPage = lastLibrary;
+        if (ImGui.SmallButton($"{T("action.repick_track")}##repick_track")) currentPage = lastLibrary;
         ImGui.Separator();
-        ImGui.TextColored(Highlight, effectiveTrack?.Title ?? "请右键歌曲选择「用于动作」");
+        ImGui.TextColored(Highlight, effectiveTrack?.Title ?? T("action.pick_track_prompt"));
         if (effectiveTrack?.Online != null)
-            ImGui.TextWrapped("将写入自管模组，请确认音源和权利人允许此用途。");
+            ImGui.TextWrapped(T("action.mod_auth_note"));
 
         ImGui.BeginDisabled(publication is not null);
         ImGui.BeginDisabled(discovery is not null || inspection is not null);
@@ -376,49 +379,51 @@ internal sealed partial class StudioWindow : Window, IDisposable
             modPaths.Open(directory);
             penumbraDirectoryToBrowse = null;
         }
-        if (ImGui.Button("搜索表情")) emotePicker.Open();
+        if (ImGui.Button($"{T("action.search_emote")}##search_emote")) emotePicker.Open();
         ImGui.SameLine();
         ImGui.TextUnformatted(ActionName());
-        if (ImGui.Button("从 Penumbra 选择")) modPaths.Open(null);
+        if (ImGui.Button($"{T("action.pick_penumbra")}##pick_penumbra")) modPaths.Open(null);
         ImGui.SameLine();
         ImGui.BeginDisabled(actionId <= 0);
-        if (ImGui.Button("查找音效")) FindSelectedAction();
+        if (ImGui.Button($"{T("action.find_sound")}##find_sound")) FindSelectedAction();
         ImGui.SameLine();
-        if (ImGui.Button("创建音频路径")) CreateAudioPathForAction();
+        if (ImGui.Button($"{T("action.create_path")}##create_path")) CreateAudioPathForAction();
         ImGui.EndDisabled();
         if (scdPath.Length > 0)
         {
-            ImGui.TextDisabled($"{(customTimelinePath.Length > 0 ? "新建" : "模板")} · {Path.GetFileName(scdPath)} · 音轨 {audioIndex}");
+            ImGui.TextDisabled(T("action.path_summary", T(customTimelinePath.Length > 0 ? "action.badge_new" : "action.badge_template"), Path.GetFileName(scdPath), audioIndex));
             Hint(scdPath);
         }
         if (candidates.Count > 0)
-            DrawAnimatedSection("action_candidates", $"音效候选  {candidates.Count}###candidates", DrawCandidates,
+            DrawAnimatedSection("action_candidates", $"{T("action.candidates_header", candidates.Count)}###candidates", DrawCandidates,
                 headerFlags: scdPath.Length == 0 ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None);
         ImGui.EndDisabled();
 
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted($"配置集 · {collection?.Name ?? "未读取"}");
+        ImGui.TextUnformatted(T("action.collection_label", collection?.DisplayName ?? T("action.collection_unread")));
         ImGui.SameLine();
         ImGui.BeginDisabled(collectionQuery != null);
-        if (ImGui.Button("刷新")) RefreshCollection();
+        if (ImGui.Button($"{T("common.refresh")}##refresh_col")) RefreshCollection();
         ImGui.EndDisabled();
         var validCollection = collection is { } choice && choice.Id != Guid.Empty;
         if (validCollection && collection is { } current && config.CollectionId != current.Id)
         {
             ImGui.SameLine();
-            if (ImGui.Button("选用配置集"))
+            if (ImGui.Button($"{T("action.use_collection")}##use_col"))
             {
                 config.CollectionId = current.Id;
                 Save();
-                actionStatus = "已选定当前角色的配置集。";
+                actionStatus = L("action.collection_selected");
             }
         }
-        DrawAnimatedSection("action_audio", "音频设置", () =>
+        DrawAnimatedSection("action_audio", $"{T("action.audio_settings")}###action_audio", () =>
         {
-            if (ImGui.Checkbox("循环播放", ref scdLoop)) SetPlaybackOrder(scdLoop ? PlayOrder.RepeatOne : PlayOrder.Sequential);
-            Hint("与播放器的单曲循环联动。切换循环时会重新应用正在播放的锚定曲目。");
-            Combo("音频类型", ref scdAudioType, AudioTypeLabels, MathF.Max(1f, ImGui.GetContentRegionAvail().X - 95 * G));
-            ImGui.Checkbox("覆盖音量", ref scdOverrideVolume);
+            if (ImGui.Checkbox($"{T("action.scd_loop")}##scd_loop", ref scdLoop)) SetPlaybackOrder(scdLoop ? PlayOrder.RepeatOne : PlayOrder.Sequential);
+            Hint(T("action.scd_loop_hint"));
+            var audioTypeLbl = T("action.audio_type");
+            Combo($"{audioTypeLbl}##scd_audio_type", ref scdAudioType, AudioTypeLabels(),
+                MathF.Max(1f, ImGui.GetContentRegionAvail().X - MathF.Max(95 * G, ImGui.CalcTextSize(audioTypeLbl).X + 16 * G)));
+            ImGui.Checkbox($"{T("action.override_volume")}##scd_override_vol", ref scdOverrideVolume);
             if (scdOverrideVolume)
             {
                 ImGui.SameLine();
@@ -427,58 +432,61 @@ internal sealed partial class StudioWindow : Window, IDisposable
             }
         });
         ImGui.BeginDisabled(discovery != null || inspection != null);
-        DrawAnimatedSection("action_advanced", "高级设置 · 动作 ID、SCD 路径与音轨", () =>
+        DrawAnimatedSection("action_advanced", $"{T("action.advanced")}###action_advanced", () =>
         {
-            var changed = ImGui.Checkbox("表情 ID", ref emote);
+            var changed = ImGui.Checkbox($"{T("action.emote_id_check")}##is_emote_id", ref emote);
             ImGui.SameLine();
             ImGui.SetNextItemWidth(140 * G);
-            if (ImGui.InputInt("动作 / 表情 ID", ref actionId) || changed)
+            if (ImGui.InputInt($"{T("action.action_emote_id")}##action_id", ref actionId) || changed)
             {
                 candidates = [];
                 if (customTimelinePath.Length > 0) scdPath = "";
                 customTimelinePath = "";
             }
             ImGui.SetNextItemWidth(-1);
-            ImGui.InputTextWithHint("##scdPath", "SCD 游戏路径，如 sound/....scd", ref scdPath, 255);
+            ImGui.InputTextWithHint("##scdPath", T("action.scd_path_hint"), ref scdPath, 255);
             if (customTimelinePath.Length > 0)
             {
-                ImGui.TextWrapped($"同步生成时间轴 · {customTimelinePath}");
-                if (ImGui.SmallButton("清除新建时间轴")) customTimelinePath = "";
+                ImGui.TextWrapped(T("action.custom_timeline", customTimelinePath));
+                if (ImGui.SmallButton($"{T("action.clear_timeline")}##clear_tl")) customTimelinePath = "";
             }
             ImGui.SetNextItemWidth(130 * G);
-            ImGui.InputInt("Audio 索引", ref audioIndex);
+            ImGui.InputInt($"{T("action.audio_index")}##audio_index", ref audioIndex);
             ImGui.SameLine();
             ImGui.BeginDisabled(!HasTemplate());
-            if (ImGui.Button("检查模板")) InspectTemplate();
+            if (ImGui.Button($"{T("action.inspect_template")}##inspect_tpl")) InspectTemplate();
             ImGui.EndDisabled();
         });
         ImGui.EndDisabled();
         ImGui.Spacing();
         var assigned = validCollection && collection?.Id == config.CollectionId;
         var ready = assigned && effectiveTrack != null && HasTemplate() && inspection == null && discovery == null;
-        ImGui.TextWrapped(actionId > 0 ? "应用后接管队列，切歌时重绘角色并触发绑定动作。" : "仅替换路径，应用后需要手动触发动作。");
+        ImGui.TextWrapped(T(actionId > 0 ? "action.apply_desc_trigger" : "action.apply_desc_manual"));
+        var disableLbl = T("action.disable_btn");
+        var disableW = ImGui.CalcTextSize(disableLbl).X + ImGui.GetStyle().FramePadding.X * 2 + ImGui.GetStyle().ItemSpacing.X + 4 * G;
         ImGui.BeginDisabled(!ready);
-        if (Primary(actionId > 0 ? "应用替换并触发动作" : "应用替换并接管队列", ImGui.GetContentRegionAvail().X - 142 * G) && effectiveTrack != null)
+        if (Primary($"{T(actionId > 0 ? "action.apply_trigger" : "action.apply_takeover")}##apply_action",
+            MathF.Max(120 * G, ImGui.GetContentRegionAvail().X - disableW)) && effectiveTrack != null)
             EnableAnchoredAndTakeOver(effectiveTrack);
         ImGui.EndDisabled();
         ImGui.SameLine();
         ImGui.BeginDisabled(!assigned);
-        if (ImGui.Button("停用动作替换"))
+        if (ImGui.Button($"{disableLbl}##disable_action"))
         {
-            DeactivateAnchoredMode("已停用动作替换，恢复本地音频预览。");
+            DeactivateAnchoredMode(L("action.disabled_local"));
             var id = config.CollectionId;
             StartPublication(async token =>
             {
                 await penumbra.DisableAsync(id, token).ConfigureAwait(false);
-                return "已停用后续动作替换，并恢复本地音频预览。";
-            }, "正在停用动作替换…");
+                return L("action.disabled_future");
+            }, L("action.disabling"));
         }
         ImGui.EndDisabled();
         ImGui.EndDisabled();
-        if (publication is not null && ImGui.Button("取消"))
+        if (publication is not null && ImGui.Button($"{T("common.cancel")}##cancel_pub"))
             publicationCancellation?.Cancel();
-        if (actionStatus.Length > 0)
-            ImGui.TextWrapped(actionStatus);
+        if (!actionStatus.IsEmpty)
+            ImGui.TextWrapped(actionStatus.Resolve());
 
         if (!morphRendering && emotePicker.Draw() is { } chosenEmote)
         {
@@ -507,21 +515,21 @@ internal sealed partial class StudioWindow : Window, IDisposable
         var isEmote = emote;
         discovery = Task.Run<IReadOnlyList<SoundCandidate>>(() => actions.Find(id, isEmote)
             .Select(candidate => candidate with { AudioIndex = actions.FindAudioIndex(candidate) }).ToArray(), lifetime);
-        actionStatus = "正在读取客户端资源…";
+        actionStatus = L("action.reading_client");
     }
 
     private void CreateAudioPathForAction()
     {
         if (actionId <= 0)
         {
-            actionStatus = "请先选择一个有效的动作或表情 ID。";
+            actionStatus = L("action.need_valid_id");
             return;
         }
 
         var timeline = actions.FindPrimaryTimeline((uint)actionId, emote);
         if (timeline is null)
         {
-            actionStatus = "未找到该动作或表情的时间轴（ActionTimeline），无法自动创建音频路径。";
+            actionStatus = L("action.no_timeline");
             return;
         }
 
@@ -529,9 +537,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
         customTimelinePath = timeline.TimelinePath;
         scdPath = $"sound/djstudio/{(emote ? "emote" : "action")}_{actionId}.scd";
         audioIndex = 0;
-        actionStatus = timeline.ExistsInGame
-            ? $"已创建音频路径 {scdPath}（将在保留原动画的基础上向 {timeline.TimelinePath} 无损注入音效）。"
-            : $"已为该动作创建新音频路径 {scdPath}（将注入时间轴 {timeline.TimelinePath}）。";
+        actionStatus = L(timeline.ExistsInGame ? "action.created_path_preserve" : "action.created_path_simple", scdPath, timeline.TimelinePath);
     }
 
     private void InspectTemplate()
@@ -539,20 +545,20 @@ internal sealed partial class StudioWindow : Window, IDisposable
         var path = NormalizedScdPath();
         var index = audioIndex;
         inspection = Task.Run(() => replacement.InspectAsync(path, index, lifetime), lifetime);
-        actionStatus = "正在检查 SCD 模板…";
+        actionStatus = L("action.inspecting");
     }
 
     private void DrawCandidates()
     {
         if (candidates.Count == 0)
             return;
-        if (ImGui.BeginChild("音效候选", new Vector2(0, Math.Min(candidates.Count, 6) * ImGui.GetTextLineHeightWithSpacing() + 8)))
+        if (ImGui.BeginChild("##action_candidates_list", new Vector2(0, Math.Min(candidates.Count, 6) * ImGui.GetTextLineHeightWithSpacing() + 8)))
         {
             for (var index = 0; index < candidates.Count; index++)
             {
                 var candidate = candidates[index];
                 ImGui.PushID(index);
-                var sound = candidate.SoundIndex?.ToString() ?? "未知";
+                var sound = candidate.SoundIndex?.ToString() ?? T("common.unknown");
                 if (ImGui.Selectable($"{ImGuiLabel(candidate.Stage)} · {ImGuiLabel(candidate.ScdPath)} · Sound {sound}###candidate",
                     candidate.ScdPath == NormalizedScdPath()))
                 {
@@ -560,7 +566,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
                     customTimelinePath = "";
                     audioIndex = candidate.AudioIndex ?? -1;
                     if (audioIndex < 0)
-                        actionStatus = "这条声音引用没有唯一可确认的 Audio 索引。请手动核对模板。";
+                        actionStatus = L("action.candidate_ambiguous");
                 }
                 Hint(candidate.ResourcePath);
                 ImGui.PopID();
@@ -572,23 +578,23 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private void DrawCache()
     {
         ImGui.BeginDisabled(import != null || download != null);
-        if (ImGui.Button("选择 DJstudio 文件夹")) PickStorage();
+        if (ImGui.Button($"{T("storage.select_folder")}##pick_storage_cfg")) PickStorage();
         ImGui.EndDisabled();
         ImGui.PushTextWrapPos(0);
-        ImGui.TextUnformatted(config.MusicCacheFolder.Length == 0 ? "未选择文件夹" : MusicStorage.Root(config.MusicCacheFolder));
-        ImGui.TextDisabled("在所选位置建立 DJstudio 文件夹。Cache 保存最近播放，Downloads 保存手动下载的歌曲，Lyrics 保存编辑后的歌词。更换位置不搬移旧文件。");
+        ImGui.TextUnformatted(config.MusicCacheFolder.Length == 0 ? T("storage.not_selected") : MusicStorage.Root(config.MusicCacheFolder));
+        ImGui.TextDisabled(T("storage.folder_desc"));
         ImGui.SetNextItemWidth(115 * G);
-        if (ImGui.InputInt("保留最近播放的歌曲数", ref cacheLimit, 1, 5))
+        if (ImGui.InputInt($"{T("storage.cache_limit_label")}##cache_limit", ref cacheLimit, 1, 5))
             cacheLimit = Math.Clamp(cacheLimit, 0, MusicCache.MaximumSongs);
         ImGui.SameLine();
         ImGui.BeginDisabled(cacheLimit == config.MusicCacheLimit);
-        if (ImGui.Button("应用数量")) ApplyCacheSettings();
+        if (ImGui.Button($"{T("storage.apply_limit")}##apply_cache_limit")) ApplyCacheSettings();
         ImGui.EndDisabled();
-        ImGui.TextDisabled($"0 停用，最多 {MusicCache.MaximumSongs} 首。调小后将移除最久未播放的缓存。仅缓存获准保存的资源。");
-        ImGui.TextDisabled("停用缓存会保留原缓存。清理缓存不会删除已下载的歌曲。");
+        ImGui.TextDisabled(T("storage.cache_limit_hint", MusicCache.MaximumSongs));
+        ImGui.TextDisabled(T("storage.cache_keep_note"));
         ImGui.TextWrapped(cache.Status);
         ImGui.PopTextWrapPos();
-        if (ImGui.Button("查看最近缓存")) currentPage = Page.Recent;
+        if (ImGui.Button($"{T("storage.view_recent")}##view_recent_cfg")) currentPage = Page.Recent;
     }
 
     private void ApplyCacheSettings()
@@ -661,16 +667,42 @@ internal sealed partial class StudioWindow : Window, IDisposable
         return open;
     }
 
+    private void DrawLanguageSettings()
+    {
+        var labels = new string[SupportedLanguages.Length + 1];
+        labels[0] = T("settings.language_auto", NativeName(DetectedGameLanguage));
+        var idx = 0;
+        for (var i = 0; i < SupportedLanguages.Length; i++)
+        {
+            labels[i + 1] = SupportedLanguages[i].NativeName;
+            if (Preference == SupportedLanguages[i].Code) idx = i + 1;
+        }
+        var lbl = T("settings.language_label");
+        var width = MathF.Max(140 * G, ImGui.GetContentRegionAvail().X - MathF.Max(98 * G, ImGui.CalcTextSize(lbl).X + 18 * G));
+        if (Combo($"{lbl}##ui_language", ref idx, labels, width))
+        {
+            config.Language = idx == 0 ? Auto : SupportedLanguages[idx - 1].Code;
+            SetPreference(config.Language);
+            Save();
+        }
+        ImGui.PushTextWrapPos(0);
+        ImGui.TextDisabled(T("settings.language_hint"));
+        ImGui.PopTextWrapPos();
+    }
+
     private void DrawSettings()
     {
         ImGui.Separator();
+        DrawAnimatedSection("settings_language", $"{T("settings.language_section")}###settings_language", DrawLanguageSettings,
+            headerFlags: ImGuiTreeNodeFlags.DefaultOpen);
+
         bool? openSources = !morphRendering && showSourceEditor ? true : !morphRendering && showCache ? false : null;
         if (!morphRendering && showSourceEditor)
         {
             ImGui.SetScrollY(0);
             showSourceEditor = false;
         }
-        DrawAnimatedSection("settings_sources", "联网音源管理", () => sourceEditor.Draw(), openSources);
+        DrawAnimatedSection("settings_sources", $"{T("settings.sources")}###settings_sources", () => sourceEditor.Draw(), openSources);
 
         bool? openCache = !morphRendering && showCache ? true : null;
         if (!morphRendering && showCache)
@@ -678,15 +710,15 @@ internal sealed partial class StudioWindow : Window, IDisposable
             ImGui.SetScrollY(0);
             showCache = false;
         }
-        DrawAnimatedSection("settings_cache", "DJstudio 文件夹 · 缓存与下载", DrawCache, openCache);
+        DrawAnimatedSection("settings_cache", $"{T("settings.cache_storage")}###settings_cache", DrawCache, openCache);
 
-        DrawAnimatedSection("settings_audio", "音频转换", () =>
-            ImGui.TextWrapped("内置音频编解码，无需 FFmpeg。支持 MP3、OGG Vorbis、WAV、AIFF，以及系统支持的 FLAC / M4A / AAC / WMA。输出 48 kHz Vorbis 或模板原生 MS ADPCM。"));
+        DrawAnimatedSection("settings_audio", $"{T("settings.audio_conv")}###settings_audio", () =>
+            ImGui.TextWrapped(T("settings.audio_conv_desc")));
 
         var scrollPulsar = !morphRendering && showPulsarSettings;
         bool? openPulsar = scrollPulsar ? true : null;
         if (!morphRendering) showPulsarSettings = false;
-        DrawAnimatedSection("settings_pulsar", "Pulsar 设置", DrawPulsarSettings, openPulsar, scrollToHeader: scrollPulsar);
+        DrawAnimatedSection("settings_pulsar", $"{T("settings.pulsar")}###settings_pulsar", DrawPulsarSettings, openPulsar, scrollToHeader: scrollPulsar);
 
         if (settingsStatus.Length != 0) ImGui.TextWrapped(settingsStatus);
     }
@@ -697,13 +729,13 @@ internal sealed partial class StudioWindow : Window, IDisposable
         ImGui.PushTextWrapPos(0);
         ImGui.TextDisabled(titles.Connection);
         var enabled = config.HonorificEnabled;
-        if (ImGui.Checkbox("使用 Honorific 显示正在播放的音乐", ref enabled))
+        if (ImGui.Checkbox($"{T("lyrics.enable_honorific")}##enable_honorific", ref enabled))
         {
             config.HonorificEnabled = enabled;
             Save();
         }
         var mode = (int)config.TitleMode;
-        if (Combo("显示内容", ref mode, TitleModes, 200f))
+        if (Combo($"{T("lyrics.display_mode")}##title_mode", ref mode, TitleModes(), 200 * G))
         {
             config.TitleMode = (Core.Lyrics.CaptionMode)mode;
             Save();
@@ -711,41 +743,41 @@ internal sealed partial class StudioWindow : Window, IDisposable
         if (config.TitleMode != Core.Lyrics.CaptionMode.Song)
         {
             var advance = config.LyricAdvanceMs;
-            ImGui.SetNextItemWidth(200);
-            if (ImGui.InputInt("歌词提前量（毫秒）", ref advance, 100, 1000))
+            ImGui.SetNextItemWidth(200 * G);
+            if (ImGui.InputInt($"{T("lyrics.advance_ms")}##lyric_advance", ref advance, 100, 1000))
             {
                 config.LyricAdvanceMs = Math.Clamp(advance, -30000, 30000);
                 Save();
             }
-            ImGui.TextDisabled("正数提前，负数延后。本地匹配同名 .lrc，联网曲目向音源取词，手动绑定优先。");
+            ImGui.TextDisabled(T("lyrics.advance_hint"));
         }
         var preview = config.IncludeLocalPreview;
-        if (ImGui.Checkbox("本地预听也显示称号", ref preview))
+        if (ImGui.Checkbox($"{T("lyrics.include_preview")}##include_preview", ref preview))
         {
             config.IncludeLocalPreview = preview;
             Save();
         }
-        ImGui.TextDisabled("游戏音频仅跟随 DJstudio 当前替换的音轨。Pulsar 不受本地预听开关影响。");
-        ImGui.TextDisabled("仅临时修改本机角色称号。其他同步插件可能将称号分享给他人。");
+        ImGui.TextDisabled(T("lyrics.scope_note"));
+        ImGui.TextDisabled(T("lyrics.temp_note"));
         DrawLyricBindings();
         var scrollFloating = !morphRendering && showFloatingSettings;
         bool? openFloating = scrollFloating ? true : null;
         if (!morphRendering) showFloatingSettings = false;
-        DrawAnimatedSection("lyrics_floating", "悬浮歌词设置", DrawFloatingLyricsSettings, openFloating,
+        DrawAnimatedSection("lyrics_floating", $"{T("lyrics.floating_section")}###lyrics_floating", DrawFloatingLyricsSettings, openFloating,
             scrollToHeader: scrollFloating, headerFlags: ImGuiTreeNodeFlags.DefaultOpen);
         if (enabled)
         {
-            ImGui.TextUnformatted($"预览 · {titles.Preview ?? "—"}");
+            ImGui.TextUnformatted(T("lyrics.preview_label", titles.Preview ?? T("common.none_dash")));
             if (titles.Status.Length != 0)
                 ImGui.TextDisabled(titles.Status);
             if (titles.Preview != null)
             {
-                if (ImGui.SmallButton("恢复称号同步")) titles.ResumeSync();
-                Hint("用当前歌名或歌词重新接管称号，不重新请求歌词。");
+                if (ImGui.SmallButton($"{T("queue.resume_title_sync")}##resume_sync_l")) titles.ResumeSync();
+                Hint(T("lyrics.resume_sync_hint"));
                 if (config.TitleMode != Core.Lyrics.CaptionMode.Song)
                 {
                     ImGui.SameLine();
-                    if (ImGui.SmallButton("重新读取歌词")) titles.Reload();
+                    if (ImGui.SmallButton($"{T("lyrics.reload_btn")}##reload_lyrics")) titles.Reload();
                 }
             }
         }
@@ -756,7 +788,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
     {
         requestedCollection = true;
         collection = null;
-        actionStatus = "正在查询 Penumbra…";
+        actionStatus = L("action.querying_penumbra");
         collectionQuery = Task.Run(() => penumbra.GetLocalCollectionAsync(lifetime), lifetime);
     }
 
@@ -764,7 +796,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
     {
         if (!TryBuildBinding(out var binding, out var error))
         {
-            actionStatus = error!;
+            actionStatus = error;
             return;
         }
 
@@ -772,22 +804,22 @@ internal sealed partial class StudioWindow : Window, IDisposable
         ActivateAnchoredMode(binding);
         actionTrack = null;
         playback.PlayNow(track);
-        actionStatus = $"已接管播放队列并停用本地预览，正在实时应用：{track.Title}";
-        queueStatus = $"已由「动作替换」接管播放队列（{binding.DisplayName}）。";
+        actionStatus = L("action.takeover_status", track.Title);
+        queueStatus = L("action.takeover_queue", LocalizedText.FromFunc(() => AnchoredDisplayName(binding)));
     }
 
     private void TryEnableAnchoredFromQueue(Track? currentTrack)
     {
         if (!TryBuildBinding(out var binding, out var error))
         {
-            queueStatus = error!;
+            queueStatus = error;
             actionStatus = queueStatus;
             return;
         }
 
         SaveBindingToConfig(binding);
         ActivateAnchoredMode(binding);
-        queueStatus = $"已启用锚定替换（{binding.DisplayName}），本地音频预览已停用。";
+        queueStatus = L("action.enabled_queue", LocalizedText.FromFunc(() => AnchoredDisplayName(binding)));
         if (currentTrack is not null)
             playback.PlayNow(currentTrack);
     }
@@ -801,7 +833,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
             token => penumbra.DisableAsync(binding.CollectionId, token));
     }
 
-    private void DeactivateAnchoredMode(string message)
+    private void DeactivateAnchoredMode(LocalizedText message)
     {
         activeAnchored = null;
         pulsar.End();
@@ -809,19 +841,19 @@ internal sealed partial class StudioWindow : Window, IDisposable
         queueStatus = message;
     }
 
-    private bool TryBuildBinding(out AnchoredBinding binding, out string? error)
+    private bool TryBuildBinding(out AnchoredBinding binding, out LocalizedText error)
     {
         binding = null!;
         var validCollection = collection is { } choice && choice.Id != Guid.Empty && choice.Id == config.CollectionId;
         if (!validCollection)
         {
-            error = "请先在「动作替换」页刷新并选用当前角色的配置集。";
+            error = L("action.err_need_collection");
             return false;
         }
 
         if (!HasTemplate())
         {
-            error = "请先在「动作替换」页填写有效的 SCD 路径与 Audio 索引。";
+            error = L("action.err_need_scd");
             return false;
         }
 
@@ -855,11 +887,11 @@ internal sealed partial class StudioWindow : Window, IDisposable
 
         var soundOptions = new ScdSoundOptions(
             Loop: scdLoop,
-            AudioType: (ScdAudioType)Math.Clamp(scdAudioType, 0, AudioTypeLabels.Length - 1),
+            AudioType: (ScdAudioType)Math.Clamp(scdAudioType, 0, AudioTypeLabels().Length - 1),
             Volume: scdOverrideVolume ? Math.Clamp(scdVolume, 0.1f, 2.0f) : null);
 
         binding = new AnchoredBinding(actionId, emote, validatedScd, audioIndex, config.CollectionId, validatedTimeline, display, soundOptions);
-        error = null;
+        error = LocalizedText.Empty;
         return true;
     }
 
@@ -877,7 +909,16 @@ internal sealed partial class StudioWindow : Window, IDisposable
         Save();
     }
 
-    private void StartPublication(Func<CancellationToken, Task<string>> operation, string status)
+    private (int Id, bool Emote, string Lang, string Name)? displayAnchoredAction;
+
+    private string AnchoredDisplayName(AnchoredBinding binding)
+    {
+        if (displayAnchoredAction is not { } cur || cur.Id != binding.ActionId || cur.Emote != binding.IsEmote || cur.Lang != CurrentLanguage)
+            displayAnchoredAction = (binding.ActionId, binding.IsEmote, CurrentLanguage, actions.DisplayName(binding.ActionId, binding.IsEmote));
+        return displayAnchoredAction.Value.Name;
+    }
+
+    private void StartPublication(Func<CancellationToken, Task<LocalizedText>> operation, LocalizedText status)
     {
         publicationCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         var token = publicationCancellation.Token;
@@ -898,7 +939,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
             RefreshTracks();
             SelectImportedTrack(track);
             Save();
-            libraryStatus = $"已导入 {track.Title}。";
+            libraryStatus = L("library.imported", track.Title);
         }
         catch (Exception ex) { libraryStatus = Report(ex); }
     }
@@ -907,19 +948,18 @@ internal sealed partial class StudioWindow : Window, IDisposable
     {
         if (import is not null)
             return;
-        libraryStatus = "正在扫描文件夹…";
+        libraryStatus = L("library.scanning");
         var task = Task.Run(() => local.ImportFolder(path, lifetime), lifetime);
         import = FinishFolderImport(task, path);
     }
 
-    private async Task<string> FinishFolderImport(Task<(int Added, bool LimitReached)> task, string path)
+    private async Task<LocalizedText> FinishFolderImport(Task<(int Added, bool LimitReached)> task, string path)
     {
         var result = await task.ConfigureAwait(false);
-        var text = $"新增 {result.Added} 首曲目。";
-        if (result.LimitReached)
-            text += "已达到本地曲库上限。";
         pendingFolder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        return text;
+        return LocalizedText.FromFunc(() => result.LimitReached
+            ? T("library.added_count", result.Added) + T("library.limit_reached")
+            : T("library.added_count", result.Added));
     }
 
     private string? pendingFolder;
@@ -929,11 +969,11 @@ internal sealed partial class StudioWindow : Window, IDisposable
         var files = config.MusicFiles.ToArray();
         var folders = config.MusicFolders.ToArray();
         var storage = config.MusicCacheFolder;
-        libraryStatus = "正在读取本地曲库…";
+        libraryStatus = L("library.loading");
         import = Task.Run(() =>
         {
             var failed = local.Reload(files, folders, storage, lifetime);
-            return failed == 0 ? "" : $"已读取本地曲库，{failed} 个文件或目录无法恢复。";
+            return failed == 0 ? LocalizedText.Empty : L("library.loaded_partial", failed);
         }, lifetime);
     }
 
@@ -957,10 +997,10 @@ internal sealed partial class StudioWindow : Window, IDisposable
         catch (Exception ex) { settingsStatus = Report(ex); return false; }
     }
 
-    private string ReadResult<T>(Task<T> task, Func<T, string> result)
+    private LocalizedText ReadResult<T>(Task<T> task, Func<T, LocalizedText> result)
     {
         try { return result(task.GetAwaiter().GetResult()); }
-        catch (OperationCanceledException) { return "操作已取消。"; }
+        catch (OperationCanceledException) { return L("common.cancelled"); }
         catch (Exception ex) { return Report(ex); }
     }
 

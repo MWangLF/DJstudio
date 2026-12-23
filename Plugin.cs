@@ -3,6 +3,7 @@ using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using DJstudio.Audio;
+using DJstudio.Core;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
 using DJstudio.Game;
@@ -17,6 +18,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly ICommandManager commands;
     private readonly IFramework framework;
+    private readonly IClientState clientState;
     private readonly CharacterMusic music;
     private readonly HonorificTitles titles;
     private readonly WindowSystem windows = new("DJstudio");
@@ -27,6 +29,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly TrackSources sources;
     private readonly PenumbraBrowse browse;
     private readonly CancellationTokenSource lifetime = new();
+    private volatile bool disposed;
 
     public Plugin(
         IDalamudPluginInterface pluginInterface,
@@ -43,7 +46,9 @@ public sealed class Plugin : IDalamudPlugin
         this.pluginInterface = pluginInterface;
         this.commands = commands;
         this.framework = framework;
+        this.clientState = clientState;
         var config = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        I18n.Initialize(config.Language, clientState.ClientLanguage.ToString(), (int)clientState.ClientLanguage, pluginInterface.UiLanguage);
         var local = new LocalTrackSource();
         sources = new TrackSources([local]);
         _ = sources.Cache.ConfigureAsync(config.MusicCacheFolder, config.MusicCacheLimit);
@@ -75,10 +80,9 @@ public sealed class Plugin : IDalamudPlugin
         windows.AddWindow(window.LyricEditor);
         windows.AddWindow(window.FloatingLyrics);
 
-        commands.AddHandler(Command, new CommandInfo((_, args) => HandleCommand(args))
-        {
-            HelpMessage = "打开 DJstudio。可用参数：lyrics（开关悬浮歌词）、lock / unlock（锁定/解锁悬浮歌词）。",
-        });
+        RegisterCommand();
+        I18n.LanguageChanged += OnI18nLanguageChanged;
+        pluginInterface.LanguageChanged += OnDalamudLanguageChanged;
         framework.Update += music.Update;
         framework.Update += pulsar.Update;
         framework.Update += titles.Update;
@@ -86,6 +90,25 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.OpenMainUi += Open;
         pluginInterface.UiBuilder.OpenConfigUi += Open;
     }
+
+    private void RegisterCommand() => commands.AddHandler(Command, new CommandInfo((_, args) => HandleCommand(args))
+    {
+        HelpMessage = I18n.T("plugin.command_help"),
+    });
+
+    private void OnI18nLanguageChanged()
+    {
+        if (disposed) return;
+        _ = framework.RunOnFrameworkThread(() =>
+        {
+            if (disposed) return;
+            commands.RemoveHandler(Command);
+            RegisterCommand();
+        });
+    }
+
+    private void OnDalamudLanguageChanged(string langCode) =>
+        I18n.UpdateGameLanguage(clientState.ClientLanguage.ToString(), (int)clientState.ClientLanguage, langCode);
 
     private void Open() => window.RequestOpen();
 
@@ -118,12 +141,15 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
+        disposed = true;
+        I18n.LanguageChanged -= OnI18nLanguageChanged;
         framework.Update -= pulsar.Update;
         pulsar.Dispose();
         framework.Update -= titles.Update;
         titles.Dispose();
         framework.Update -= music.Update;
         music.Dispose();
+        pluginInterface.LanguageChanged -= OnDalamudLanguageChanged;
         pluginInterface.UiBuilder.Draw -= Draw;
         pluginInterface.UiBuilder.OpenMainUi -= Open;
         pluginInterface.UiBuilder.OpenConfigUi -= Open;

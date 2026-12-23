@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Dalamud.Plugin.Services;
+using DJstudio.Core;
 using DJstudio.Core.Audio;
 using DJstudio.Core.Mods;
 using DJstudio.Core.Sources;
@@ -9,7 +10,7 @@ using Lumina.Data;
 
 namespace DJstudio.Audio;
 
-internal sealed record TemplateInspection(ScdAudioInfo Audio, string SourceLabel);
+internal sealed record TemplateInspection(ScdAudioInfo Audio, LocalizedText SourceLabel);
 
 internal sealed class ActionReplacement(IDataManager data, TrackSources sources, PenumbraPublisher publisher)
 {
@@ -22,15 +23,15 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
         {
             var meta = ScdFile.TryReadMetadata(template);
             if (audioIndex == 0 && meta is null or { AudioCount: <= 1 })
-                return new TemplateInspection(StandardVorbisAudio, $"{sourceLabel}（单音轨，将生成完整 48kHz 立体声 Vorbis SCD）");
+                return new TemplateInspection(StandardVorbisAudio, I18n.L("audio.single_vorbis", sourceLabel));
 
             return new TemplateInspection(ScdFile.Inspect(template, audioIndex), sourceLabel);
         }
 
         if (audioIndex != 0)
-            throw new InvalidOperationException("新建自定义 SCD 路径仅支持 Audio 索引 0。");
+            throw new InvalidOperationException(I18n.T("audio.err_custom_idx0"));
 
-        return new TemplateInspection(StandardVorbisAudio, "新建自定义路径（将生成完整 48kHz 立体声 Vorbis SCD）");
+        return new TemplateInspection(StandardVorbisAudio, I18n.L("audio.custom_vorbis"));
     }
 
     public async Task<byte[]> BuildTimelineBytesAsync(string timelinePath, string scdGamePath, CancellationToken cancellationToken)
@@ -47,7 +48,7 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
         if (normalized.EndsWith(".pap", StringComparison.Ordinal))
         {
             if (existing is null)
-                throw new FileNotFoundException($"客户端未找到原版动作文件：{normalized}");
+                throw new FileNotFoundException(I18n.T("audio.err_vanilla_missing", normalized));
             return TmbBuilder.InjectSoundIntoPap(existing, scdGamePath, soundIndex: 0);
         }
 
@@ -159,7 +160,7 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
         else
         {
             if (audioIndex != 0)
-                throw new InvalidOperationException("单音轨或新建自定义 SCD 路径仅支持 Audio 索引 0。");
+                throw new InvalidOperationException(I18n.T("audio.err_single_idx0"));
             audio = StandardVorbisAudio;
             var ogg = await sources.DecodeAsync(track, input =>
                 transcoder.EncodeVorbisAsync(input, audio.Channels, audio.SampleRate, cancellationToken), cancellationToken, onDecoded).ConfigureAwait(false);
@@ -173,7 +174,7 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
         return new Encoded(scd, audio, remember);
     }
 
-    private async Task<(byte[]? Bytes, string SourceLabel)> TryReadTemplateAsync(string path, CancellationToken cancellationToken)
+    private async Task<(byte[]? Bytes, LocalizedText SourceLabel)> TryReadTemplateAsync(string path, CancellationToken cancellationToken)
     {
         var normalized = PenumbraModFiles.ValidateGamePath(path);
 
@@ -182,14 +183,14 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
         if (!string.IsNullOrWhiteSpace(resolved) && Path.IsPathFullyQualified(resolved) && File.Exists(resolved))
         {
             var bytes = await File.ReadAllBytesAsync(resolved, cancellationToken).ConfigureAwait(false);
-            return (bytes, "Penumbra 模组模板");
+            return (bytes, I18n.L("audio.src_penumbra"));
         }
 
         // 2. Fallback to vanilla game file in sqpack.
         if (data.GetFile<FileResource>(normalized)?.Data is { Length: > 0 } vanilla)
-            return (vanilla, "原版客户端模板");
+            return (vanilla, I18n.L("audio.src_vanilla"));
 
         // 3. No existing template found (new custom SCD path).
-        return (null, "新建自定义路径");
+        return (null, I18n.L("audio.src_custom"));
     }
 }

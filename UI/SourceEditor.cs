@@ -1,5 +1,7 @@
 using Dalamud.Bindings.ImGui;
+using DJstudio.Core;
 using DJstudio.Core.Sources;
+using static DJstudio.Core.I18n;
 
 namespace DJstudio.UI;
 
@@ -7,7 +9,7 @@ internal sealed class SourceEditor(Configuration config, Action changed)
 {
     private OnlineSource? draft;
     private bool showUrls;
-    private string error = "";
+    private LocalizedText error;
 
     public void Draw()
     {
@@ -32,14 +34,14 @@ internal sealed class SourceEditor(Configuration config, Action changed)
 
     private void DrawList()
     {
-        if (ImGui.Button("新增音源"))
+        if (ImGui.Button($"{T("source.add_btn")}##add_source"))
             Edit(new OnlineSource());
-        ImGui.TextDisabled("停用或删除默认音源后，将切回内置 GD。");
+        ImGui.TextDisabled(T("source.fallback_note"));
         ImGui.Separator();
         DrawDefault(OnlineSource.BuiltIn);
         ContinueRow(OnlineSource.BuiltIn.Name);
         ImGui.TextUnformatted(OnlineSource.BuiltIn.Name);
-        StudioStyle.Hint($"国际站  {OnlineSource.GdInternationalSite}\n开发者接口  {OnlineSource.GdDeveloperApi}");
+        StudioStyle.Hint(T("source.gd_hint", OnlineSource.GdInternationalSite, OnlineSource.GdDeveloperApi));
 
         for (var i = 0; i < config.MusicSources.Count; i++)
         {
@@ -48,28 +50,31 @@ internal sealed class SourceEditor(Configuration config, Action changed)
             ImGui.Separator();
             ImGui.TextUnformatted($"{source.Name} · {(source.GdCompatible ? "GD" : "JSON GET")}");
             DrawDefault(source);
-            ContinueRow("启用", toggle: true);
+            var enableLbl = T("common.enable");
+            ContinueRow(enableLbl, toggle: true);
             var enabled = source.Enabled;
-            if (ImGui.Checkbox("启用", ref enabled))
+            if (ImGui.Checkbox($"{enableLbl}##enable", ref enabled))
             {
                 source.Enabled = enabled;
                 Commit();
             }
-            ContinueRow("编辑");
-            if (ImGui.Button("编辑"))
+            var editLbl = T("common.edit");
+            ContinueRow(editLbl);
+            if (ImGui.Button($"{editLbl}##edit"))
                 Edit(source with { });
-            ContinueRow("删除");
-            if (ImGui.Button("删除"))
-                ImGui.OpenPopup("确认删除");
-            if (ImGui.BeginPopup("确认删除"))
+            var delLbl = T("common.delete");
+            ContinueRow(delLbl);
+            if (ImGui.Button($"{delLbl}##del"))
+                ImGui.OpenPopup("confirm_delete_src");
+            if (ImGui.BeginPopup("confirm_delete_src"))
             {
                 ImGui.PushTextWrapPos(ImGui.GetFontSize() * 20);
-                ImGui.TextUnformatted($"删除音源「{source.Name}」？");
+                ImGui.TextUnformatted(T("source.delete_confirm", source.Name));
                 ImGui.PopTextWrapPos();
-                if (ImGui.Button("取消"))
+                if (ImGui.Button($"{T("common.cancel")}##cancel_del"))
                     ImGui.CloseCurrentPopup();
                 ImGui.SameLine();
-                if (ImGui.Button("确认删除"))
+                if (ImGui.Button($"{T("source.delete_ok")}##ok_del"))
                 {
                     config.MusicSources.RemoveAt(i--);
                     ImGui.CloseCurrentPopup();
@@ -85,7 +90,7 @@ internal sealed class SourceEditor(Configuration config, Action changed)
     {
         var selected = config.DefaultMusicSource == source.Id;
         ImGui.BeginDisabled(!source.Enabled);
-        if (ImGui.RadioButton("默认", selected) && !selected)
+        if (ImGui.RadioButton($"{T("common.default")}##default", selected) && !selected)
         {
             config.DefaultMusicSource = source.Id;
             changed();
@@ -102,53 +107,57 @@ internal sealed class SourceEditor(Configuration config, Action changed)
 
     private void DrawEditor(OnlineSource source)
     {
-        if (ImGui.RadioButton("GD 兼容", source.GdCompatible))
+        if (ImGui.RadioButton($"{T("source.gd_compat")}##gd_compat", source.GdCompatible))
             source.GdCompatible = true;
-        ContinueRow("自定义 JSON GET", toggle: true);
-        if (ImGui.RadioButton("自定义 JSON GET", !source.GdCompatible))
+        var customLbl = T("source.custom_json");
+        ContinueRow(customLbl, toggle: true);
+        if (ImGui.RadioButton($"{customLbl}##custom_json", !source.GdCompatible))
             source.GdCompatible = false;
-        ContinueRow("显示地址", toggle: true);
-        ImGui.Checkbox("显示地址", ref showUrls);
-        ImGui.TextDisabled("请勿填写密钥或令牌。");
+        var showLbl = T("source.show_urls");
+        ContinueRow(showLbl, toggle: true);
+        ImGui.Checkbox($"{showLbl}##show_urls", ref showUrls);
+        ImGui.TextDisabled(T("source.no_secrets"));
 
-        source.Name = Field("音源名称", source.Name, "用于音源列表");
-        source.Platform = Field("平台", source.Platform, "netease");
+        source.Name = Field("name", T("source.field_name"), source.Name, T("source.field_name_hint"));
+        source.Platform = Field("platform", T("source.field_platform"), source.Platform, "netease");
         if (source.GdCompatible)
         {
-            source.Endpoint = Field("接口地址", source.Endpoint, OnlineSource.GdInternationalSite, true);
-            ImGui.TextDisabled("填写 GD 国际站首页时，自动使用该站公布的开发者接口。");
+            source.Endpoint = Field("endpoint", T("source.field_endpoint"), source.Endpoint, OnlineSource.GdInternationalSite, true);
+            ImGui.TextDisabled(T("source.gd_auto_hint"));
         }
         else
         {
-            ImGui.TextWrapped("地址模板支持 {query} {page} {count} {source} {id} {lyricId} {br}");
-            source.SearchUrl = Field("搜索地址", source.SearchUrl, "https://example.com/search?q={query}&page={page}&limit={count}", true);
-            source.AudioUrl = Field("音频地址", source.AudioUrl, "留空时使用搜索结果中的音频直链", true);
-            source.LyricsUrl = Field("歌词地址", source.LyricsUrl, "可选，留空不请求歌词", true);
-            ImGui.TextWrapped("路径用点分隔，数字表示数组索引。歌曲字段相对于每条搜索结果填写。");
-            source.ItemsPath = Field("结果列表", source.ItemsPath, "如 data.items，根数组留空");
-            source.IdPath = Field("歌曲 ID", source.IdPath, "id");
-            source.TitlePath = Field("歌名", source.TitlePath, "title");
-            source.ArtistPath = Field("歌手", source.ArtistPath, "artists.0.name");
-            source.AlbumPath = Field("专辑", source.AlbumPath, "album.name");
-            source.CoverPath = Field("封面直链", source.CoverPath, "可选，如 album.coverUrl");
-            source.DirectUrlPath = Field("音频直链", source.DirectUrlPath, "搜索结果中的直链字段，如 url");
-            source.LyricIdPath = Field("歌词 ID", source.LyricIdPath, "lyricId");
-            source.AudioPath = Field("音频响应", source.AudioPath, "音频接口返回的直链路径，如 data.url");
-            source.LyricsPath = Field("歌词响应", source.LyricsPath, "如 data.lyric，返回歌词原文时留空");
+            ImGui.TextWrapped(T("source.tpl_hint"));
+            source.SearchUrl = Field("search_url", T("source.field_search_url"), source.SearchUrl, "https://example.com/search?q={query}&page={page}&limit={count}", true);
+            source.AudioUrl = Field("audio_url", T("source.field_audio_url"), source.AudioUrl, T("source.field_audio_url_hint"), true);
+            source.LyricsUrl = Field("lyrics_url", T("source.field_lyrics_url"), source.LyricsUrl, T("source.field_lyrics_url_hint"), true);
+            ImGui.TextWrapped(T("source.path_hint"));
+            source.ItemsPath = Field("items", T("source.field_items"), source.ItemsPath, T("source.field_items_hint"));
+            source.IdPath = Field("id", T("source.field_id"), source.IdPath, "id");
+            source.TitlePath = Field("title", T("source.field_title"), source.TitlePath, "title");
+            source.ArtistPath = Field("artist", T("source.field_artist"), source.ArtistPath, "artists.0.name");
+            source.AlbumPath = Field("album", T("source.field_album"), source.AlbumPath, "album.name");
+            source.CoverPath = Field("cover", T("source.field_cover"), source.CoverPath, T("source.field_cover_hint"));
+            source.DirectUrlPath = Field("direct_url", T("source.field_direct_url"), source.DirectUrlPath, T("source.field_direct_url_hint"));
+            source.LyricIdPath = Field("lyric_id", T("source.field_lyric_id"), source.LyricIdPath, "lyricId");
+            source.AudioPath = Field("audio_path", T("source.field_audio_path"), source.AudioPath, T("source.field_audio_path_hint"));
+            source.LyricsPath = Field("lyrics_path", T("source.field_lyrics_path"), source.LyricsPath, T("source.field_lyrics_path_hint"));
         }
 
-        if (error.Length > 0)
-            ImGui.TextWrapped(error);
-        if (ImGui.Button("保存音源"))
+        if (!error.IsEmpty)
+            ImGui.TextWrapped(error.Resolve());
+        if (ImGui.Button($"{T("source.save_btn")}##save_src"))
             Save(source);
-        ContinueRow("取消");
-        if (ImGui.Button("取消"))
+        var cancelLbl = T("common.cancel");
+        ContinueRow(cancelLbl);
+        if (ImGui.Button($"{cancelLbl}##cancel_src"))
             draft = null;
     }
 
-    private string Field(string label, string value, string hint, bool url = false)
+    private string Field(string id, string label, string value, string hint, bool url = false)
     {
-        var labelWidth = ImGui.CalcTextSize("音源名称").X + ImGui.GetStyle().ItemSpacing.X;
+        var labelWidth = MathF.Max(ImGui.CalcTextSize(T("source.field_name")).X, ImGui.CalcTextSize(T("source.field_direct_url")).X)
+            + ImGui.GetStyle().ItemSpacing.X + 4f * StudioStyle.G;
         var inline = ImGui.GetContentRegionAvail().X >= labelWidth + ImGui.GetFontSize() * 9;
         var inputX = ImGui.GetCursorPosX() + labelWidth;
         if (inline) ImGui.AlignTextToFramePadding();
@@ -156,7 +165,7 @@ internal sealed class SourceEditor(Configuration config, Action changed)
         if (inline) ImGui.SameLine(inputX);
         ImGui.SetNextItemWidth(-1);
         var flags = url && !showUrls ? ImGuiInputTextFlags.Password : ImGuiInputTextFlags.None;
-        if (ImGui.InputTextWithHint($"##{label}", hint, ref value, url ? 4096 : 256, flags))
+        if (ImGui.InputTextWithHint($"##{id}", hint, ref value, url ? 4096 : 256, flags))
             error = "";
         return value;
     }
@@ -166,7 +175,7 @@ internal sealed class SourceEditor(Configuration config, Action changed)
         try { source.Validate(); }
         catch (Exception ex)
         {
-            error = ex.Message.Contains("://") ? "请检查接口地址及模板参数。" : ex.Message;
+            error = ex.Message.Contains("://") ? L("source.err_url") : LocalizedText.FromLiteral(ex.Message);
             return;
         }
 
@@ -174,7 +183,7 @@ internal sealed class SourceEditor(Configuration config, Action changed)
         if (config.MusicSources.Prepend(OnlineSource.BuiltIn).Any(item => item.Id != source.Id &&
                 string.Equals(item.Name, source.Name, StringComparison.OrdinalIgnoreCase)))
         {
-            error = "已有同名音源，请更换名称。";
+            error = L("source.err_duplicate");
             return;
         }
         var index = config.MusicSources.FindIndex(item => item.Id == source.Id);

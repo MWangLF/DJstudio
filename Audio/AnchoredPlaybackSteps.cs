@@ -1,4 +1,5 @@
 using Dalamud.Plugin.Services;
+using DJstudio.Core;
 using DJstudio.Core.Audio;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
@@ -30,11 +31,11 @@ internal sealed class AnchoredSession(
         await AnchoredPipeline.RunAsync(track, steps, status, token).ConfigureAwait(false);
         using var watch = steps.Observation!;
         token.ThrowIfCancellationRequested();
-        status(steps.TriggeredAction ? "正在播放" : "已替换并重绘，请手动使用对应动作");
+        status(I18n.T(steps.TriggeredAction ? "common.playing" : "audio.manual_trigger"));
         started();
         if (await watch.Heard.WaitAsync(token).ConfigureAwait(false))
         {
-            if (!steps.TriggeredAction) status("正在播放");
+            if (!steps.TriggeredAction) status(I18n.T("common.playing"));
             await steps.RememberPlaybackAsync(token).ConfigureAwait(false);
         }
         var outcome = await watch.Finished.WaitAsync(token).ConfigureAwait(false);
@@ -125,7 +126,7 @@ internal sealed class AnchoredPlaybackSteps(
         {
             var baseline = music.LatestInstance;
             if (published == null || !ReferenceEquals(replacement.LastPublished, published))
-                throw new InvalidOperationException("动作音频已被替换，已取消本次触发。");
+                throw new InvalidOperationException(I18n.T("audio.err_superseded"));
             TriggeredAction = await action.TriggerAsync(binding, actor, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             Observation = music.Observe(actor, published, binding, baseline);

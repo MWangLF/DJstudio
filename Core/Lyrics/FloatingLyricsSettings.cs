@@ -60,14 +60,14 @@ public static class FloatingLyricPalette
 
     public static readonly int[] AllowedFontSizes = [16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48];
 
-    public static readonly string[] PresetNames =
+    public static string[] PresetNames() =>
     [
-        "自定义",
-        "DJ紫",
-        "赤霞红",
-        "落日晖",
-        "可爱粉",
-        "天际蓝",
+        I18n.T("floating.preset_custom"),
+        I18n.T("floating.preset_djpurple"),
+        I18n.T("floating.preset_crimson"),
+        I18n.T("floating.preset_sunset"),
+        I18n.T("floating.preset_pink"),
+        I18n.T("floating.preset_blue"),
     ];
 
     public static (uint PlayedRgba, uint UnplayedRgba) GetPresetColors(FloatingLyricColorPreset preset) => preset switch
@@ -163,8 +163,8 @@ public static class FloatingLyricSync
 
     public static FloatingLyricLines ComputeIdlePreviewLines(bool dualLine, bool locked) =>
         new(
-            "DJstudio 悬浮歌词",
-            dualLine ? (locked ? "跟随当前播放曲目实时同步" : "拖动调整位置 · 悬停可锁定或打开设置") : "",
+            I18n.T("floating.idle_title"),
+            dualLine ? I18n.T(locked ? "floating.idle_sub_locked" : "floating.idle_sub_unlocked") : "",
             0.55f,
             -1,
             HasSyncedLyrics: false);

@@ -965,3 +965,179 @@ public sealed class TooltipCardAnimation
         return new(true, new(min, min + size), alpha, alpha);
     }
 }
+
+/// <summary>
+/// Hover-triggered ping-pong marquee animator for overflowing single-line labels.
+/// Pauses briefly on hover, smoothly scrolls to reveal the end, pauses, scrolls back, and eases to 0 on hover exit.
+/// </summary>
+public sealed class TextMarqueeAnimation
+{
+    public const float InitialPause = 0.35f;
+    public const float CycleStartPause = 0.65f;
+    public const float EndPause = 0.85f;
+    public const float ReturnDuration = 0.22f;
+
+    private enum Phase { PauseStart, ScrollForward, PauseEnd, ScrollBack }
+
+    private Phase phase;
+    private float phaseTimer;
+    private float offset;
+    private bool wasHovered;
+    private bool returning;
+    private float returnElapsed;
+    private float returnStart;
+    private string lastText = "";
+    private float lastOverflow;
+
+    public float Offset => offset;
+    public bool Active => wasHovered || offset > 0.5f;
+
+    public void Reset()
+    {
+        phase = Phase.PauseStart;
+        phaseTimer = InitialPause;
+        offset = 0f;
+        wasHovered = false;
+        returning = false;
+        returnElapsed = 0f;
+        returnStart = 0f;
+        lastOverflow = 0f;
+    }
+
+    public float Step(bool hovered, float overflow, string text, float dt, float speedPxPerSec)
+    {
+        if (overflow <= 0.5f || speedPxPerSec <= 0f)
+        {
+            lastText = text;
+            Reset();
+            return 0f;
+        }
+        if (!string.Equals(text, lastText, StringComparison.Ordinal))
+        {
+            lastText = text;
+            Reset();
+            lastOverflow = overflow;
+        }
+        else if (MathF.Abs(overflow - lastOverflow) > 0.5f)
+        {
+            lastOverflow = overflow;
+            offset = Math.Clamp(offset, 0f, overflow);
+        }
+
+        dt = Math.Clamp(dt, 0f, 0.05f);
+        if (hovered)
+        {
+            if (!wasHovered)
+            {
+                wasHovered = true;
+                returning = false;
+                if (offset <= 0.5f)
+                {
+                    offset = 0f;
+                    phase = Phase.PauseStart;
+                    phaseTimer = InitialPause;
+                }
+                else
+                {
+                    phase = Phase.ScrollForward;
+                }
+            }
+
+            var remaining = dt;
+            while (remaining > 1e-6f)
+            {
+                switch (phase)
+                {
+                    case Phase.PauseStart:
+                        if (remaining < phaseTimer)
+                        {
+                            phaseTimer -= remaining;
+                            remaining = 0f;
+                        }
+                        else
+                        {
+                            remaining -= phaseTimer;
+                            phaseTimer = 0f;
+                            phase = Phase.ScrollForward;
+                        }
+                        break;
+                    case Phase.ScrollForward:
+                        var distFwd = overflow - offset;
+                        var stepFwd = speedPxPerSec * remaining;
+                        if (stepFwd < distFwd)
+                        {
+                            offset += stepFwd;
+                            remaining = 0f;
+                        }
+                        else
+                        {
+                            offset = overflow;
+                            remaining -= distFwd / speedPxPerSec;
+                            phase = Phase.PauseEnd;
+                            phaseTimer = EndPause;
+                        }
+                        break;
+                    case Phase.PauseEnd:
+                        if (remaining < phaseTimer)
+                        {
+                            phaseTimer -= remaining;
+                            remaining = 0f;
+                        }
+                        else
+                        {
+                            remaining -= phaseTimer;
+                            phaseTimer = 0f;
+                            phase = Phase.ScrollBack;
+                        }
+                        break;
+                    case Phase.ScrollBack:
+                        var stepBack = speedPxPerSec * remaining;
+                        if (stepBack < offset)
+                        {
+                            offset -= stepBack;
+                            remaining = 0f;
+                        }
+                        else
+                        {
+                            remaining -= offset / speedPxPerSec;
+                            offset = 0f;
+                            phase = Phase.PauseStart;
+                            phaseTimer = CycleStartPause;
+                        }
+                        break;
+                }
+            }
+            return offset;
+        }
+
+        if (wasHovered)
+        {
+            wasHovered = false;
+            if (offset > 0.5f)
+            {
+                returning = true;
+                returnStart = offset;
+                returnElapsed = 0f;
+            }
+            else
+            {
+                offset = 0f;
+                returning = false;
+            }
+        }
+
+        if (returning)
+        {
+            returnElapsed += dt;
+            var t = Math.Clamp(returnElapsed / ReturnDuration, 0f, 1f);
+            offset = returnStart * (1f - MotionCurve.EaseOut(t));
+            if (t >= 1f || offset <= 0.25f)
+            {
+                offset = 0f;
+                returning = false;
+            }
+        }
+
+        return offset;
+    }
+}

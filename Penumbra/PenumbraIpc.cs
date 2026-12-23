@@ -1,6 +1,7 @@
 using System.Reflection;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
+using DJstudio.Core;
 
 namespace DJstudio.Penumbra;
 
@@ -43,10 +44,10 @@ internal sealed class PenumbraIpc(IDalamudPluginInterface pluginInterface)
     public void CheckVersion()
     {
         if (!apiVersion.HasFunction || !objectCollection.HasFunction)
-            throw new InvalidOperationException("Penumbra 个人配置集 IPC 尚未就绪。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_ipc_collection"));
         var version = apiVersion.InvokeFunc();
         if (version.Major != 5 || version.Minor < 19)
-            throw new NotSupportedException($"当前 Penumbra IPC 为 {version.Major}.{version.Minor}，需要支持 v4 模组清单的 IPC 5.19 或更高的 5.x 版本。");
+            throw new NotSupportedException(I18n.T("penumbra.err_ipc_version", version.Major, version.Minor));
     }
 
     public void CheckPublishingEndpoints()
@@ -55,19 +56,19 @@ internal sealed class PenumbraIpc(IDalamudPluginInterface pluginInterface)
             !modList.HasFunction || !add.HasFunction || !reload.HasFunction || !setEnabled.HasFunction ||
             !setInherited.HasFunction || !setPriority.HasFunction || !currentSettings.HasFunction ||
             !allSettings.HasFunction || !temporarySettings.HasFunction)
-            throw new InvalidOperationException("Penumbra 模组发布 IPC 尚未就绪。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_ipc_publish"));
     }
 
     public void CheckBrowseEndpoints()
     {
         if (!modDirectory.HasFunction || !modList.HasFunction)
-            throw new InvalidOperationException("Penumbra 模组浏览 IPC 尚未就绪。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_ipc_browse"));
     }
 
     public void CheckRedrawEndpoints()
     {
         if (!redrawObject.HasAction)
-            throw new InvalidOperationException("Penumbra 角色重绘 IPC 尚未就绪。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_ipc_redraw"));
     }
 
     public void RedrawObject(int objectIndex) => redrawObject.InvokeAction(objectIndex, 0);
@@ -116,7 +117,7 @@ internal sealed class PenumbraIpc(IDalamudPluginInterface pluginInterface)
         else
             RequireSuccess("AddMod", add.InvokeFunc(directory));
         if (!Registered(directory))
-            throw new InvalidOperationException($"Penumbra 未成功载入 {directory}。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_load_mod", directory));
     }
 
     public void SetEnabled(Guid collection, string directory, bool value)
@@ -148,7 +149,7 @@ internal sealed class PenumbraIpc(IDalamudPluginInterface pluginInterface)
         }
 
         if (ReadSetting(collection, directory, ownOnly: true) != previous)
-            throw new InvalidOperationException("Penumbra 模组设置未恢复到操作前的状态。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_restore_settings"));
     }
 
     public void AssertNoTemporarySettings(Guid collection, string directory)
@@ -156,7 +157,7 @@ internal sealed class PenumbraIpc(IDalamudPluginInterface pluginInterface)
         var (code, settings, source) = temporarySettings.InvokeFunc(collection, directory, string.Empty, 0);
         // A locked temporary setting returns TemporarySettingDisallowed (19), with its source.
         if (code == 19 || settings.HasValue)
-            throw new InvalidOperationException($"{directory} 受到 Penumbra 临时模组设置覆盖（{source}）。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_temp_override", directory, source));
         RequireSuccess("QueryTemporaryModSettings", code);
     }
 
@@ -181,7 +182,7 @@ internal sealed class PenumbraIpc(IDalamudPluginInterface pluginInterface)
         foreach (var pair in settings)
         {
             if (pair.Key != collection && pair.Value.Enabled)
-                throw new InvalidOperationException($"DJstudio 模组也在另一配置集启用或被继承（{pair.Key}）。");
+                throw new InvalidOperationException(I18n.T("penumbra.err_other_collection", pair.Key));
         }
     }
 
@@ -189,6 +190,6 @@ internal sealed class PenumbraIpc(IDalamudPluginInterface pluginInterface)
     {
         // The V5 provider exposes the PenumbraApiEc value as a raw Int32.
         if (code != 0 && !(allowUnchanged && code == 1))
-            throw new InvalidOperationException($"Penumbra {operation} 失败（IPC 状态码 {code}）。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_ipc_code", operation, code));
     }
 }

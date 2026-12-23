@@ -1,15 +1,17 @@
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using DJstudio.Core;
 using DJstudio.Core.Sources;
+using static DJstudio.Core.I18n;
 
 namespace DJstudio.UI;
 
 internal sealed partial class OnlineSearch : IDisposable
 {
     private static readonly string[] Platforms = ["netease", "joox", "bilibili"];
-    private static readonly string[] PlatformNames = ["网易云音乐", "JOOX", "哔哩哔哩"];
+    private static string[] PlatformNames() => [T("online.plat_netease"), T("online.plat_joox"), T("online.plat_bilibili")];
     private static readonly int[] Bitrates = [128, 192, 320, 740, 999];
-    private static readonly string[] Qualities = ["128 kbps", "192 kbps", "320 kbps", "16-bit 无损", "24-bit 无损"];
+    private static string[] Qualities() => ["128 kbps", "192 kbps", "320 kbps", T("online.q_lossless16"), T("online.q_lossless24")];
     private readonly Configuration config;
     private readonly TrackSources sources;
     private readonly MusicHttp http;
@@ -17,19 +19,20 @@ internal sealed partial class OnlineSearch : IDisposable
     private readonly CancellationToken lifetime;
     private OnlineSource[] options = [];
     private string[] names = [];
+    private string namesLang = "";
     private int sourceIndex;
     private int platformIndex;
     private int qualityIndex;
     private string query = "";
     private string submitted = "";
     private int page = 1;
-    private string status = "";
+    private LocalizedText status;
     private Track? selected;
     private SearchPage? results;
     private bool resetScroll;
     private float resultsScrollY;
     private CancellationTokenSource? cancellation;
-    private Task<(SearchPage? Page, string Message)>? pending;
+    private Task<(SearchPage? Page, LocalizedText Message)>? pending;
 
     public OnlineSearch(Configuration config, TrackSources sources, MusicHttp http, Action save, Func<Track, bool> enqueue, CancellationToken lifetime)
     {
@@ -50,12 +53,22 @@ internal sealed partial class OnlineSearch : IDisposable
         Reset();
         sources.ConfigureOnline(http, config.MusicSources);
         options = config.MusicSources.Where(x => x.Enabled).Prepend(OnlineSource.BuiltIn).ToArray();
-        names = options.Select(x => x.Name).ToArray();
+        RefreshLocalizedNames();
         sourceIndex = Math.Max(0, Array.FindIndex(options, x => x.Id == config.DefaultMusicSource));
+    }
+
+    public void RefreshLocalizedNames()
+    {
+        for (var i = 0; i < options.Length; i++)
+            if (options[i].Id == OnlineSource.BuiltInId)
+                options[i] = OnlineSource.BuiltIn;
+        names = options.Select(x => x.Name).ToArray();
+        namesLang = CurrentLanguage;
     }
 
     public bool Draw(Action<Track, int, bool, Action> drawRow, Action<Track?> select, bool morphPreview = false)
     {
+        if (namesLang != CurrentLanguage) RefreshLocalizedNames();
         if (!morphPreview && pending is { IsCompleted: true } task)
         {
             (results, status) = task.GetAwaiter().GetResult();
@@ -85,10 +98,10 @@ internal sealed partial class OnlineSearch : IDisposable
                 ImGui.SetScrollY(0);
                 resetScroll = false;
             }
-            if (status.Length > 0)
-                ImGui.TextWrapped(status);
+            if (!status.IsEmpty)
+                ImGui.TextWrapped(status.Resolve());
             else if (results == null)
-                ImGui.TextDisabled("输入关键词，按回车搜索。");
+                ImGui.TextDisabled(T("online.empty_prompt"));
             else
             {
                 for (var i = 0; i < results.Tracks.Count; i++)
@@ -105,13 +118,16 @@ internal sealed partial class OnlineSearch : IDisposable
 
     private bool DrawFilters(Action<Track?> select)
     {
+        var platformNames = PlatformNames();
+        var qualities = Qualities();
+        var manageLbl = T("online.manage_sources");
         var width = ImGui.GetContentRegionAvail().X;
         var gap = ImGui.GetStyle().ItemSpacing.X;
         var padding = ImGui.GetStyle().FramePadding.X * 2;
         var comboPadding = ImGui.GetFrameHeight() + padding;
-        var platformWidth = ImGui.CalcTextSize(PlatformNames[0]).X + comboPadding;
-        var qualityWidth = ImGui.CalcTextSize(Qualities[^1]).X + comboPadding;
-        var manageWidth = ImGui.CalcTextSize("管理音源").X + padding;
+        var platformWidth = platformNames.Max(p => ImGui.CalcTextSize(p).X) + comboPadding;
+        var qualityWidth = qualities.Max(q => ImGui.CalcTextSize(q).X) + comboPadding;
+        var manageWidth = ImGui.CalcTextSize(manageLbl).X + padding;
         var builtIn = options[sourceIndex].Id == OnlineSource.BuiltInId;
         var sourceRoom = width - manageWidth - qualityWidth - 2 * gap - (builtIn ? platformWidth + gap : 0);
         var split = sourceRoom < ImGui.CalcTextSize(names[0]).X + comboPadding;
@@ -124,7 +140,7 @@ internal sealed partial class OnlineSearch : IDisposable
         {
             ImGui.SameLine();
             var platWidth = split ? MathF.Max(1f, ImGui.GetContentRegionAvail().X) : platformWidth;
-            if (StudioStyle.Combo("##platform", ref platformIndex, PlatformNames, platWidth))
+            if (StudioStyle.Combo("##platform", ref platformIndex, platformNames, platWidth))
             {
                 config.GdPlatform = Platforms[platformIndex];
                 save();
@@ -132,10 +148,10 @@ internal sealed partial class OnlineSearch : IDisposable
             }
         }
         if (!split) ImGui.SameLine();
-        if (StudioStyle.Combo("##quality", ref qualityIndex, Qualities, MathF.Max(1f, ImGui.GetContentRegionAvail().X - manageWidth - gap))) ChangeQuality(select);
-        StudioStyle.Hint("实际音质由音源决定。已入队的歌曲保留原音质选择。");
+        if (StudioStyle.Combo("##quality", ref qualityIndex, qualities, MathF.Max(1f, ImGui.GetContentRegionAvail().X - manageWidth - gap))) ChangeQuality(select);
+        StudioStyle.Hint(T("online.quality_hint"));
         ImGui.SameLine();
-        var manage = ImGui.Button("管理音源");
+        var manage = ImGui.Button($"{manageLbl}##manage_sources");
         if (changed)
         {
             Reset();
@@ -144,24 +160,24 @@ internal sealed partial class OnlineSearch : IDisposable
         ImGui.PushTextWrapPos();
         if (option.Id == OnlineSource.BuiltInId)
         {
-            ImGui.TextDisabled("GD音乐台(music.gdstudio.xyz) · 仅供个人学习参考，禁止下载、传播或商用");
+            ImGui.TextDisabled(T("online.gd_terms"));
             var fallback = sources.Online(option.Id).NeteaseFallbackActive;
             if (Platforms[platformIndex] == "netease" && (fallback || results?.UsedNeteaseFallback == true))
             {
-                ImGui.TextColored(StudioStyle.Highlight, fallback ? "GD 国际版暂不可用，已切换至网易云备用线路。" : "当前结果来自网易云备用线路。");
+                ImGui.TextColored(StudioStyle.Highlight, T(fallback ? "online.fallback_active" : "online.fallback_result"));
                 var direct = config.DirectNeteaseFallback;
-                if (ImGui.Checkbox("备用线路不使用系统代理", ref direct))
+                if (ImGui.Checkbox($"{T("online.direct_fallback")}##direct_fallback", ref direct))
                 {
                     config.DirectNeteaseFallback = http.DirectNeteaseFallback = direct;
                     save();
                 }
-                StudioStyle.Hint("能搜到但不能播放时可尝试开启。只影响网易云备用线路，即时生效。直连时网易云能看到本机网络的出口 IP。");
+                StudioStyle.Hint(T("online.direct_fallback_hint"));
             }
             else if (Platforms[platformIndex] == "netease")
-                StudioStyle.Hint("GD 返回 HTTP 521～524 时，搜索关键词和歌曲编号将发送到网易云音乐公开接口。");
+                StudioStyle.Hint(T("online.fallback_hint"));
         }
         else
-            ImGui.TextDisabled("仅使用可信音源和已获授权的音乐。关键词将发送到所选音源。");
+            ImGui.TextDisabled(T("online.custom_terms"));
         ImGui.PopTextWrapPos();
         return manage;
     }
@@ -191,16 +207,18 @@ internal sealed partial class OnlineSearch : IDisposable
     private void DrawQuery(Action<Track?> select)
     {
         var searching = pending != null;
+        var searchLbl = T("common.search");
+        var cancelLbl = T("common.cancel");
         var padding = ImGui.GetStyle().FramePadding.X * 2 + ImGui.GetStyle().ItemSpacing.X;
-        var buttonRoom = ImGui.CalcTextSize("搜索").X + padding;
-        if (searching) buttonRoom += ImGui.CalcTextSize("取消").X + padding;
+        var buttonRoom = ImGui.CalcTextSize(searchLbl).X + padding;
+        if (searching) buttonRoom += ImGui.CalcTextSize(cancelLbl).X + padding;
         ImGui.SetNextItemWidth(Math.Max(1, ImGui.GetContentRegionAvail().X - buttonRoom));
-        ImGui.InputTextWithHint("##onlineQuery", "搜索歌曲、歌手或专辑", ref query, 256);
+        ImGui.InputTextWithHint("##onlineQuery", T("online.query_hint"), ref query, 256);
         var enter = (ImGui.IsItemFocused() || ImGui.IsItemDeactivated()) && ImGui.IsKeyPressed(ImGuiKey.Enter, false);
         var empty = string.IsNullOrWhiteSpace(query);
         ImGui.SameLine();
         ImGui.BeginDisabled(empty);
-        if ((StudioStyle.Primary("搜索") || enter) && !empty)
+        if ((StudioStyle.Primary($"{searchLbl}##online_search_btn") || enter) && !empty)
         {
             select(null);
             Start(query.Trim(), 1);
@@ -208,27 +226,28 @@ internal sealed partial class OnlineSearch : IDisposable
         ImGui.EndDisabled();
         if (!searching) return;
         ImGui.SameLine();
-        if (ImGui.Button("取消"))
+        if (ImGui.Button($"{cancelLbl}##online_cancel_btn"))
         {
             Reset();
-            status = "已取消搜索";
+            status = L("online.search_cancelled");
         }
     }
 
     private void DrawPagination(SearchPage data, Action<Track?> select)
     {
         ImGui.BeginDisabled(page == 1);
-        var previous = ImGui.SmallButton("上一页");
+        var previous = ImGui.SmallButton($"{T("common.prev_page")}##online_prev");
         ImGui.EndDisabled();
         ImGui.SameLine();
-        var summary = $"第 {page} 页 · {data.Tracks.Count} 首";
-        var nextWidth = ImGui.CalcTextSize("下一页").X + 2 * ImGui.GetStyle().FramePadding.X + ImGui.GetStyle().ItemSpacing.X;
+        var summary = T("common.page_summary", page, data.Tracks.Count);
+        var nextLbl = T("common.next_page");
+        var nextWidth = ImGui.CalcTextSize(nextLbl).X + 2 * ImGui.GetStyle().FramePadding.X + ImGui.GetStyle().ItemSpacing.X;
         if (ImGui.CalcTextSize(summary).X + nextWidth > ImGui.GetContentRegionAvail().X)
             summary = page.ToString();
         ImGui.TextUnformatted(summary);
         ImGui.SameLine();
         ImGui.BeginDisabled(!data.HasNext);
-        var next = ImGui.SmallButton("下一页");
+        var next = ImGui.SmallButton($"{nextLbl}##online_next");
         ImGui.EndDisabled();
         if (previous || next)
         {
@@ -254,7 +273,7 @@ internal sealed partial class OnlineSearch : IDisposable
         var option = options[sourceIndex];
         var platform = option.Id == OnlineSource.BuiltInId ? Platforms[platformIndex] : option.Platform;
         var bitrate = Bitrates[qualityIndex];
-        status = $"正在搜索第 {page} 页…";
+        status = L("online.searching_page", page);
         cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         var token = cancellation.Token;
         pending = Task.Run(async () =>
@@ -263,10 +282,10 @@ internal sealed partial class OnlineSearch : IDisposable
             {
                 var provider = sources.Online(option.Id);
                 var data = await provider.SearchPageAsync(keyword, platform, bitrate, targetPage, token).ConfigureAwait(false);
-                return (data, data.Tracks.Count == 0 ? "本页没有匹配的歌曲。" : "");
+                return (data, data.Tracks.Count == 0 ? L("online.no_results") : LocalizedText.Empty);
             }
-            catch (OperationCanceledException) { return ((SearchPage?)null, "已取消搜索"); }
-            catch (Exception ex) { return ((SearchPage?)null, $"搜索失败：{ex.Message}"); }
+            catch (OperationCanceledException) { return ((SearchPage?)null, L("online.search_cancelled")); }
+            catch (Exception ex) { return ((SearchPage?)null, L("online.search_failed", ex.Message)); }
         });
     }
 

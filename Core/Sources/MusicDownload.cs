@@ -23,12 +23,12 @@ public static class MusicDownload
         if (track.Online == null || string.IsNullOrWhiteSpace(track.Id) || string.IsNullOrWhiteSpace(folder)) return null;
         var directory = MusicStorage.DownloadDirectory(folder, track.SourceId == OnlineSource.BuiltInId);
         if (!Path.IsPathFullyQualified(directory) || directory.StartsWith('\\') || directory.StartsWith("//", StringComparison.Ordinal))
-            throw new IOException("请选择本机音乐存储目录。");
+            throw new IOException(I18n.T("download.err_need_dir"));
         directory = Path.GetFullPath(directory);
         var root = Path.GetPathRoot(directory)!;
         if (OperatingSystem.IsWindows() && (root.Length != 3 || !char.IsAsciiLetter(root[0]) ||
             new DriveInfo(root).DriveType is not (DriveType.Fixed or DriveType.Removable or DriveType.Ram)))
-            throw new IOException("请选择本机音乐存储目录。");
+            throw new IOException(I18n.T("download.err_need_dir"));
 
         // Check from the volume down, including ancestors of the user-selected folder.
         const FileAttributes excluded = FileAttributes.ReparsePoint | FileAttributes.Device | FileAttributes.Offline |
@@ -40,7 +40,7 @@ public static class MusicDownload
             {
                 current = Path.Join(current, part);
                 if ((File.GetAttributes(current) & (FileAttributes.Directory | excluded)) != FileAttributes.Directory)
-                    throw new IOException("音乐存储目录必须是本机目录，且不能是链接。");
+                    throw new IOException(I18n.T("download.err_dir_link"));
             }
         }
         catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException) { return null; }
@@ -119,19 +119,19 @@ public static class MusicDownload
     {
         token.ThrowIfCancellationRequested();
         if (track.Online == null || string.IsNullOrWhiteSpace(track.Id))
-            throw new InvalidOperationException("请选择联网歌曲。");
+            throw new InvalidOperationException(I18n.T("download.err_online_only"));
         var source = sources.Online(track.SourceId);
         var gd = track.SourceId == OnlineSource.BuiltInId;
         MusicStorage.EnsureDirectory(folder, gd);
         var directory = Path.GetFullPath(MusicStorage.DownloadDirectory(folder, gd));
         var stem = Path.Combine(directory, FileName(track));
-        if (!Active.TryAdd(stem, 0)) throw new InvalidOperationException("这首歌曲正在保存中。");
+        if (!Active.TryAdd(stem, 0)) throw new InvalidOperationException(I18n.T("download.err_busy"));
         string? saved = null;
         try
         {
             token.ThrowIfCancellationRequested();
             if (Extensions.Any(ext => File.Exists(stem + ext)))
-                throw new IOException("下载目录中已有同名歌曲，请先检查已有文件。");
+                throw new IOException(I18n.T("download.err_exists"));
 
             bool embedded;
             await using (var audio = await sources.Cache.TryOpenCachedAsync(source, track, token).ConfigureAwait(false)
@@ -204,7 +204,7 @@ public static class MusicDownload
     {
         var artist = Clean(track.Detail.Split(" · ", 2)[0], 72);
         var title = Clean(track.Title, 114);
-        if (title.Length == 0) title = "未命名";
+        if (title.Length == 0) title = I18n.T("download.untitled");
         var name = artist.Length == 0 ? title : $"{artist} - {title}";
         // LyricKey already hashes the provider, platform and recording ID without expiring URLs.
         return name + Suffix(track);

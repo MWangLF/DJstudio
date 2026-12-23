@@ -21,11 +21,11 @@ public sealed class PenumbraModFiles
     public PenumbraModFiles(string root, Guid collectionId, string characterName, uint homeWorldId)
     {
         if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root))
-            throw new ArgumentException("Penumbra 模组根目录无效。", nameof(root));
+            throw new ArgumentException(I18n.T("penumbra.err_mod_root_invalid"), nameof(root));
         if (collectionId == Guid.Empty)
-            throw new ArgumentException("配置集标识无效。", nameof(collectionId));
+            throw new ArgumentException(I18n.T("penumbra.err_collection_id_invalid"), nameof(collectionId));
         if (string.IsNullOrWhiteSpace(characterName))
-            throw new ArgumentException("当前角色名称无效。", nameof(characterName));
+            throw new ArgumentException(I18n.T("penumbra.err_char_name_invalid"), nameof(characterName));
 
         this.root = Path.GetFullPath(root);
         this.characterName = characterName;
@@ -59,7 +59,7 @@ public sealed class PenumbraModFiles
             !path.EndsWith(".scd", StringComparison.Ordinal) ||
             path.Split('/').Any(part => part is "" or "." or "..") ||
             path.Any(c => !char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c is not ('/' or '_' or '-' or '.')))
-            throw new ArgumentException("请输入 sound/ 或 vfx/ 下有效的游戏内 .scd 路径。", nameof(path));
+            throw new ArgumentException(I18n.T("penumbra.err_scd_path"), nameof(path));
         return path;
     }
 
@@ -72,23 +72,23 @@ public sealed class PenumbraModFiles
             !(validTmb || validPap) ||
             path.Split('/').Any(part => part is "" or "." or "..") ||
             path.Any(c => !char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c is not ('/' or '_' or '-' or '.')))
-            throw new ArgumentException("请输入 chara/action/*.tmb 或 chara/human/*.pap 下有效的游戏内时间轴路径。", nameof(path));
+            throw new ArgumentException(I18n.T("penumbra.err_timeline_path"), nameof(path));
         return path;
     }
 
     public Manifest? Read(bool registered)
     {
         if (!Directory.Exists(root))
-            throw new DirectoryNotFoundException($"Penumbra 模组根目录不可用（{root}）。");
+            throw new DirectoryNotFoundException(I18n.T("penumbra.err_mod_root_unavail", root));
         if (!CheckEntry(directory, directoryExpected: true))
         {
             if (registered)
-                throw new IOException($"Penumbra 已登记 {DirectoryName}，但无法核实其目录归属。");
+                throw new IOException(I18n.T("penumbra.err_mod_ownership", DirectoryName));
             return null;
         }
 
         if (!CheckEntry(manifestPath, directoryExpected: false))
-            throw new IOException($"{DirectoryName} 已存在，但缺少 DJstudio 模组清单。");
+            throw new IOException(I18n.T("penumbra.err_mod_manifest_missing", DirectoryName));
         return Parse(File.ReadAllBytes(manifestPath));
     }
 
@@ -101,7 +101,7 @@ public sealed class PenumbraModFiles
             ["LastWrite"] = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
             ["Name"] = $"DJstudio · {characterName}",
             ["Author"] = "DJstudio",
-            ["Description"] = "由 DJstudio 管理的动作音效替换。",
+            ["Description"] = I18n.T("penumbra.mod_description"),
             ["DefaultData"] = new JsonObject
             {
                 ["Files"] = new JsonObject(),
@@ -146,7 +146,7 @@ public sealed class PenumbraModFiles
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(payload);
         if (payload.Length == 0)
-            throw new ArgumentException($"{label} 内容为空。", nameof(payload));
+            throw new ArgumentException(I18n.T("penumbra.err_payload_empty", label), nameof(payload));
         if (!CheckEntry(directory, directoryExpected: true))
             throw new DirectoryNotFoundException(directory);
 
@@ -217,7 +217,7 @@ public sealed class PenumbraModFiles
     {
         var current = Read(registered: true)!;
         if (!current.Bytes.AsSpan().SequenceEqual(expected.Bytes))
-            throw new IOException($"{DirectoryName} 的清单在操作期间发生变化。");
+            throw new IOException(I18n.T("penumbra.err_manifest_changed", DirectoryName));
     }
 
     public void VerifyAsset(Asset asset)
@@ -226,7 +226,7 @@ public sealed class PenumbraModFiles
         if (!CheckEntry(directory, directoryExpected: true) ||
             !CheckEntry(Path.Combine(directory, subDirectory), directoryExpected: true) ||
             !CheckEntry(asset.FullPath, directoryExpected: false))
-            throw new FileNotFoundException("DJstudio 模组缺少预期的自管文件。", asset.FullPath);
+            throw new FileNotFoundException(I18n.T("penumbra.err_asset_missing"), asset.FullPath);
         VerifyHash(asset.FullPath, Path.GetFileNameWithoutExtension(asset.RelativePath));
     }
 
@@ -256,36 +256,36 @@ public sealed class PenumbraModFiles
         var json = document.RootElement;
         if (json.ValueKind != JsonValueKind.Object || !json.TryGetProperty("Identifier", out var id) ||
             id.ValueKind != JsonValueKind.String || !id.TryGetGuid(out var actual) || actual != identifier)
-            throw new IOException($"无法确认 {DirectoryName} 由当前角色的 DJstudio 管理。");
+            throw new IOException(I18n.T("penumbra.err_mod_not_owned", DirectoryName));
         if (!json.TryGetProperty("FileVersion", out var version) || version.ValueKind != JsonValueKind.Number ||
             !version.TryGetInt32(out var number) || number != 4)
-            throw new IOException($"{DirectoryName} 的清单需要 Penumbra v4 格式。");
+            throw new IOException(I18n.T("penumbra.err_manifest_v4", DirectoryName));
         if (!json.TryGetProperty("Name", out var name) || name.ValueKind != JsonValueKind.String ||
             string.IsNullOrWhiteSpace(name.GetString()) || !IsEmpty(json, "Groups", JsonValueKind.Array))
-            throw new IOException($"{DirectoryName} 的清单包含无效模组名或额外选项组。");
+            throw new IOException(I18n.T("penumbra.err_manifest_groups", DirectoryName));
         if (!json.TryGetProperty("DefaultData", out var data) || data.ValueKind == JsonValueKind.Null)
             return new Manifest(bytes, null);
         if (data.ValueKind != JsonValueKind.Object || !IsEmpty(data, "FileSwaps", JsonValueKind.Object) ||
             !IsEmpty(data, "Manipulations", JsonValueKind.Array))
-            throw new IOException($"{DirectoryName} 的清单包含额外文件交换或元数据改写。");
+            throw new IOException(I18n.T("penumbra.err_manifest_swaps", DirectoryName));
         if (IsEmpty(data, "Files", JsonValueKind.Object))
             return new Manifest(bytes, null);
         if (data.GetProperty("Files").ValueKind != JsonValueKind.Object)
-            throw new IOException($"{DirectoryName} 的文件映射格式无效。");
+            throw new IOException(I18n.T("penumbra.err_manifest_files_fmt", DirectoryName));
 
         Asset? audioMapping = null;
         Asset? timelineMapping = null;
         foreach (var mapping in data.GetProperty("Files").EnumerateObject())
         {
             if (mapping.Value.ValueKind != JsonValueKind.String)
-                throw new IOException($"{DirectoryName} 的清单映射值格式无效。");
+                throw new IOException(I18n.T("penumbra.err_manifest_value_fmt", DirectoryName));
             var relative = mapping.Value.GetString()!.Replace('\\', '/');
             var parts = relative.Split('/');
             if (parts.Length == 2 && parts[0] == AudioDirectory && parts[1].Length == 68 &&
                 parts[1].EndsWith(".scd", StringComparison.Ordinal) && parts[1][..64].All(char.IsAsciiHexDigitLower))
             {
                 if (audioMapping is not null)
-                    throw new IOException($"{DirectoryName} 的清单应仅包含一条 DJstudio 音效映射。");
+                    throw new IOException(I18n.T("penumbra.err_manifest_single_scd", DirectoryName));
                 audioMapping = new Asset(ValidateGamePath(mapping.Name), relative, Path.Combine(directory, AudioDirectory, parts[1]));
             }
             else if (parts.Length == 2 && parts[0] == TimelineDirectory && parts[1].Length == 68 &&
@@ -293,17 +293,17 @@ public sealed class PenumbraModFiles
                 parts[1][..64].All(char.IsAsciiHexDigitLower))
             {
                 if (timelineMapping is not null)
-                    throw new IOException($"{DirectoryName} 的清单应仅包含一条 DJstudio 时间轴映射。");
+                    throw new IOException(I18n.T("penumbra.err_manifest_single_tl", DirectoryName));
                 timelineMapping = new Asset(ValidateTimelinePath(mapping.Name), relative, Path.Combine(directory, TimelineDirectory, parts[1]));
             }
             else
             {
-                throw new IOException($"{DirectoryName} 的映射超出 DJstudio 的自管文件范围。");
+                throw new IOException(I18n.T("penumbra.err_manifest_scope", DirectoryName));
             }
         }
 
         if (audioMapping is null && timelineMapping is not null)
-            throw new IOException($"{DirectoryName} 的清单缺少对应的 SCD 音效映射。");
+            throw new IOException(I18n.T("penumbra.err_manifest_no_scd", DirectoryName));
         return new Manifest(bytes, audioMapping, timelineMapping);
     }
 
@@ -330,7 +330,7 @@ public sealed class PenumbraModFiles
 
         if ((attributes & FileAttributes.ReparsePoint) != 0 ||
             ((attributes & FileAttributes.Directory) != 0) != directoryExpected)
-            throw new IOException($"DJstudio 自管路径的文件类型不匹配（{path}）。");
+            throw new IOException(I18n.T("penumbra.err_file_type", path));
         return true;
     }
 
@@ -338,7 +338,7 @@ public sealed class PenumbraModFiles
     {
         using var stream = File.OpenRead(path);
         if (!string.Equals(Convert.ToHexStringLower(SHA256.HashData(stream)), expected, StringComparison.Ordinal))
-            throw new IOException($"SCD 内容哈希校验失败（{path}）。");
+            throw new IOException(I18n.T("penumbra.err_scd_hash", path));
     }
 
     private static string TemporaryPath(string parent) => Path.Combine(parent, $".DJstudio-{Guid.NewGuid():N}.tmp");

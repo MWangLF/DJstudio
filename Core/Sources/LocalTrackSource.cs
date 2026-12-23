@@ -17,12 +17,12 @@ public sealed class LocalTrackSource : ITrackSource
     {
         var fullPath = Path.GetFullPath(path);
         if (!IsAudio(fullPath) || !File.Exists(fullPath))
-            throw new IOException("请选择存在且格式受支持的音频文件。");
+            throw new IOException(I18n.T("local.err_unsupported"));
         var track = CreateTrack(fullPath);
         lock (sync)
         {
             if (tracks.Count >= CatalogLimit && !tracks.ContainsKey(fullPath))
-                throw new InvalidOperationException("本地曲库已达到容量上限。");
+                throw new InvalidOperationException(I18n.T("local.err_limit"));
             tracks[fullPath] = track;
         }
         return track;
@@ -120,7 +120,7 @@ public sealed class LocalTrackSource : ITrackSource
         lock (sync)
         {
             if (requested.Online != null || !tracks.TryGetValue(requested.Id, out track!))
-                throw new FileNotFoundException("曲目已从本地曲库移除。");
+                throw new FileNotFoundException(I18n.T("local.err_removed"));
         }
         return ValueTask.FromResult<Stream>(new FileStream(track.Id, FileMode.Open, FileAccess.Read,
             FileShare.Read, bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan));

@@ -32,7 +32,7 @@ public sealed partial class OnlineProvider(OnlineSource settings, MusicHttp http
         source.Validate();
         query = query.Trim();
         if (query.Length is 0 or > 256)
-            throw new ArgumentException("请输入 1 至 256 个字符的关键词。");
+            throw new ArgumentException(I18n.T("provider.err_keyword"));
         if (page is < 1 or > 1000)
             throw new ArgumentOutOfRangeException(nameof(page));
         var uri = Build(source.SearchUrl, platform, bitrate, query, page);
@@ -43,7 +43,7 @@ public sealed partial class OnlineProvider(OnlineSource settings, MusicHttp http
         using var json = Parse(text);
         var items = Find(json.RootElement, source.ItemsPath);
         if (items.ValueKind != JsonValueKind.Array)
-            throw new InvalidDataException("音源没有返回歌曲列表，请检查平台可用性或列表字段路径。");
+            throw new InvalidDataException(I18n.T("provider.err_no_list"));
 
         var tracks = new List<Track>();
         var seen = new HashSet<(string, string)>();
@@ -73,7 +73,7 @@ public sealed partial class OnlineProvider(OnlineSource settings, MusicHttp http
                 break;
         }
         if (items.GetArrayLength() > 0 && tracks.Count == 0)
-            throw new InvalidDataException("未读到曲目 ID 或歌名，请检查字段路径。");
+            throw new InvalidDataException(I18n.T("provider.err_no_fields"));
         return new SearchPage(tracks, paged && items.GetArrayLength() >= PageSize && page < 1000);
     }
 
@@ -102,7 +102,7 @@ public sealed partial class OnlineProvider(OnlineSource settings, MusicHttp http
         }
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(link) || link.Length > 8192 || !Uri.TryCreate(link, UriKind.Absolute, out var audio))
-            throw new InvalidDataException("音源未提供可用播放地址，请尝试其他音质、平台或重新搜索。");
+            throw new InvalidDataException(I18n.T("provider.err_no_audio_url"));
         MusicHttp.Validate(audio);
         return (audio, fallback);
     }
@@ -157,7 +157,7 @@ public sealed partial class OnlineProvider(OnlineSource settings, MusicHttp http
     private OnlineSong CheckTrack(Track track)
     {
         source.Validate();
-        return track.SourceId == Id && track.Online is { } song ? song : throw new InvalidOperationException("曲目与音源不匹配。");
+        return track.SourceId == Id && track.Online is { } song ? song : throw new InvalidOperationException(I18n.T("provider.err_mismatch"));
     }
 
     private static Uri Build(string template, string platform, int bitrate, string query = "", int page = 1, Track? track = null)
@@ -171,14 +171,14 @@ public sealed partial class OnlineProvider(OnlineSource settings, MusicHttp http
             .Replace("{lyricId}", Uri.EscapeDataString(track?.Online?.LyricId ?? ""))
             .Replace("{picId}", Uri.EscapeDataString(track?.Online?.PicId ?? ""));
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
-            throw new InvalidDataException("无法生成请求地址，请检查音源设置。");
+            throw new InvalidDataException(I18n.T("provider.err_build_url"));
         return uri;
     }
 
     private static JsonDocument Parse(string text)
     {
         try { return JsonDocument.Parse(text.TrimStart('\uFEFF')); }
-        catch (JsonException) { throw new InvalidDataException("音源未返回有效 JSON，请检查接口地址或稍后重试。"); }
+        catch (JsonException) { throw new InvalidDataException(I18n.T("provider.err_invalid_json")); }
     }
 
     private static string? Result(string text, string path)

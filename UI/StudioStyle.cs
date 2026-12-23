@@ -277,6 +277,68 @@ internal static class StudioStyle
         if (truncated && width > h) draw.AddText(new Vector2(end, start.Y - h / 2), ImGui.GetColorU32(color), "…");
     }
 
+    private sealed class MarqueeEntry
+    {
+        public readonly TextMarqueeAnimation Anim = new();
+        public int LastFrame;
+    }
+
+    private static readonly Dictionary<uint, MarqueeEntry> Marquees = [];
+
+    public static void EndMarqueeFrame()
+    {
+        if (Marquees.Count == 0) return;
+        var frame = ImGui.GetFrameCount();
+        List<uint>? stale = null;
+        foreach (var (id, entry) in Marquees)
+            if (frame - entry.LastFrame > 2)
+                (stale ??= []).Add(id);
+        if (stale != null)
+            foreach (var id in stale) Marquees.Remove(id);
+    }
+
+    public static void CancelAllMarquees(bool clear = false)
+    {
+        foreach (var entry in Marquees.Values) entry.Anim.Reset();
+        if (clear) Marquees.Clear();
+    }
+
+    public static void MarqueeLabel(uint id, Vector2 start, float width, string text, Vector4 color, bool hovered, float dt = -1f) =>
+        MarqueeLabel(ImGui.GetWindowDrawList(), id, start, width, text, color, hovered, dt);
+
+    public static void MarqueeLabel(ImDrawListPtr draw, uint id, Vector2 start, float width, string text, Vector4 color, bool hovered, float dt = -1f)
+    {
+        if (width <= 0 || string.IsNullOrEmpty(text)) return;
+        var textWidth = ImGui.CalcTextSize(text).X;
+        if (textWidth <= width + 0.5f)
+        {
+            if (Marquees.TryGetValue(id, out var idle))
+            {
+                idle.Anim.Reset();
+                idle.LastFrame = ImGui.GetFrameCount();
+            }
+            Label(draw, start, width, text, color);
+            return;
+        }
+
+        if (!Marquees.TryGetValue(id, out var entry))
+            Marquees[id] = entry = new MarqueeEntry();
+        entry.LastFrame = ImGui.GetFrameCount();
+        var overflow = textWidth - width + 4 * G;
+        var actualDt = dt >= 0f ? dt : Math.Clamp(ImGui.GetIO().DeltaTime, 0f, 0.05f);
+        var offset = entry.Anim.Step(hovered, overflow, text, actualDt, 38f * G);
+        if (!hovered && offset <= 0.5f)
+        {
+            Label(draw, start, width, text, color);
+            return;
+        }
+
+        var h = ImGui.GetFontSize();
+        draw.PushClipRect(new Vector2(start.X, start.Y - h), new Vector2(start.X + width, start.Y + h), true);
+        draw.AddText(new Vector2(start.X - offset, start.Y - h / 2), ImGui.GetColorU32(color), text);
+        draw.PopClipRect();
+    }
+
     public static void BeginHint()
     {
         // The main and mini windows are flush with their player bars. Tooltips need their own padding.
@@ -661,7 +723,8 @@ internal static class StudioStyle
         draw.AddRectFilled(pos, pos + size, ImGui.GetColorU32(fill), 4 * G);
         if (anim.IsOpen)
             draw.AddRect(pos, pos + size, ImGui.GetColorU32(WithAlpha(Highlight, 0.65f)), 4 * G);
-        Label(draw, pos + new Vector2(9 * G, h * 0.5f), MathF.Max(0f, width - 28 * G), preview, highlight ? Highlight : Ink);
+        MarqueeLabel(draw, unchecked(key * 31u + 1u), pos + new Vector2(9 * G, h * 0.5f),
+            MathF.Max(0f, width - 28 * G), preview, highlight ? Highlight : Ink, hovered && !anim.IsOpen, dt);
         Icon(draw, anim.IsOpen ? FontAwesomeIcon.ChevronUp : FontAwesomeIcon.ChevronDown,
             pos + new Vector2(width - 13 * G, h * 0.5f), highlight ? Highlight : Muted);
 
@@ -813,8 +876,8 @@ internal static class StudioStyle
                 if (selected || itemHover)
                     fg.AddRectFilled(new(popupRect.Min.X + 1f, itemTop), new(popupRect.Max.X - 1f, itemTop + h),
                         ImGui.GetColorU32(WithAlpha(selected ? Accent : Hover, alpha)));
-                Label(fg, new Vector2(popupRect.Min.X + 10 * G, itemTop + h * 0.5f),
-                    MathF.Max(0f, popupRect.Size.X - 10 * G - textPadRight), items[i], WithAlpha(Ink, alpha));
+                MarqueeLabel(fg, unchecked(key * 31u + (uint)(i + 2)), new Vector2(popupRect.Min.X + 10 * G, itemTop + h * 0.5f),
+                    MathF.Max(0f, popupRect.Size.X - 10 * G - textPadRight), items[i], WithAlpha(Ink, alpha), itemHover, dt);
             }
             if (scrollable && contentHeight > fullHeight + 0.5f)
             {

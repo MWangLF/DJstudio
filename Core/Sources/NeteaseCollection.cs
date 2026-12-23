@@ -29,7 +29,7 @@ public sealed record NeteaseCollection(NeteaseKind Kind, string Id, string Name,
         var info = Field(root, album ? "album" : "playlist");
         if (info.ValueKind != JsonValueKind.Object || (info.TryGetProperty("id", out _) && SongId(info) != id) ||
             (!album && Text(info, "privacy") is not ("" or "0")))
-            throw new InvalidDataException("网易云未返回对应的公开专辑或歌单，请检查编号及公开状态。");
+            throw new InvalidDataException(I18n.T("netease.err_collection_empty"));
 
         var name = Text(info, "name");
         var songs = Field(info, album ? "songs" : "tracks");
@@ -37,11 +37,11 @@ public sealed record NeteaseCollection(NeteaseKind Kind, string Id, string Name,
         var ids = Field(info, "trackIds");
         var order = ids.ValueKind == JsonValueKind.Array && ids.GetArrayLength() > 0 ? ids : songs;
         if (order.ValueKind != JsonValueKind.Array || order.GetArrayLength() == 0)
-            throw new InvalidDataException("该专辑或歌单为空，或没有公开的曲目列表。");
+            throw new InvalidDataException(I18n.T("netease.err_collection_no_tracks"));
         int.TryParse(Text(info, album ? "size" : "trackCount"), NumberStyles.None, CultureInfo.InvariantCulture, out var count);
         count = Math.Max(count, order.GetArrayLength());
         if (count > MaxTracks || (songs.ValueKind == JsonValueKind.Array && songs.GetArrayLength() > MaxTracks))
-            throw new InvalidDataException($"一次最多导入 {MaxTracks} 首歌曲，请选择较小的专辑或歌单。");
+            throw new InvalidDataException(I18n.T("netease.err_collection_max", MaxTracks));
 
         // trackIds holds the playlist order even when tracks contains only the first page.
         // Preserve repeated positions, but fetch each missing ID just once.
@@ -71,7 +71,7 @@ public sealed record NeteaseCollection(NeteaseKind Kind, string Id, string Name,
         }
         token.ThrowIfCancellationRequested();
         var tracks = positions.OfType<string>().Where(found.ContainsKey).Select(key => found[key]).ToArray();
-        if (tracks.Length == 0) throw new InvalidDataException("网易云未返回可读取的公开曲目信息。");
+        if (tracks.Length == 0) throw new InvalidDataException(I18n.T("netease.err_collection_unreadable"));
         return new NeteaseCollection(actualKind, id, name.Length > 0 ? name : id, tracks, count - tracks.Length);
     }
 
@@ -92,7 +92,7 @@ public sealed record NeteaseCollection(NeteaseKind Kind, string Id, string Name,
         var album = match.Groups["kind"].Value.Equals("album", StringComparison.OrdinalIgnoreCase);
         return (album ? NeteaseKind.Album : NeteaseKind.Playlist, NumericId(value) ?? throw InvalidInput());
 
-        static ArgumentException InvalidInput() => new("请输入网易云公开专辑或歌单的数字 ID 或完整链接。短链接请先在浏览器中展开。");
+        static ArgumentException InvalidInput() => new(I18n.T("netease.err_collection_input"));
     }
 
     private static string? NumericId(string value) => value.Length is > 0 and <= 19 && value.All(char.IsAsciiDigit) &&
@@ -106,13 +106,13 @@ public sealed record NeteaseCollection(NeteaseKind Kind, string Id, string Name,
         token.ThrowIfCancellationRequested();
         JsonDocument response;
         try { response = JsonDocument.Parse(json); }
-        catch (JsonException) { throw new InvalidDataException("网易云返回的曲目数据格式有误，请稍后重试。"); }
+        catch (JsonException) { throw new InvalidDataException(I18n.T("netease.err_collection_json")); }
         var code = Text(response.RootElement, "code");
         if (code == "200") return response;
         response.Dispose();
         var reason = int.TryParse(code, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var status)
-            ? $"（错误码 {status}）" : "";
-        throw new InvalidDataException($"无法读取网易云公开曲目{reason}，请检查专辑或歌单是否存在、已公开，或稍后重试。");
+            ? I18n.T("netease.err_code", status) : "";
+        throw new InvalidDataException(I18n.T("netease.err_collection_read", reason));
     }
 
     private static Track MakeTrack(JsonElement row, string id, string title, int bitrate, JsonElement collection)

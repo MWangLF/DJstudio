@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using Dalamud.Plugin.Services;
+using DJstudio.Core;
 using Lumina.Data.Files;
 using Lumina.Data.Parsing.Scd;
 using Lumina.Excel.Sheets;
@@ -25,11 +26,11 @@ internal sealed class ActionSoundCatalog(IDataManager data)
 
     public string DisplayName(int id, bool emote)
     {
-        if (id <= 0) return "未绑定动作";
+        if (id <= 0) return I18n.T("anchored.unbound");
         var name = emote
             ? data.GetExcelSheet<Emote>().GetRowOrDefault((uint)id)?.Name.ExtractText()
             : data.GetExcelSheet<ActionRow>().GetRowOrDefault((uint)id)?.Name.ExtractText();
-        return string.IsNullOrWhiteSpace(name) ? $"{(emote ? "表情" : "动作")} #{id}" : $"{name}  #{id}";
+        return string.IsNullOrWhiteSpace(name) ? I18n.T(emote ? "anchored.emote_num" : "anchored.action_num", id) : $"{name}  #{id}";
     }
 
     /// <summary>

@@ -31,21 +31,21 @@ public static class AnchoredPipeline
         ArgumentNullException.ThrowIfNull(steps);
 
         token.ThrowIfCancellationRequested();
-        reportStatus?.Invoke($"正在检查动作解锁 · {track.Title}");
+        reportStatus?.Invoke(I18n.T("pipeline.check_unlock", track.Title));
         var actor = await steps.ValidateAsync(token).ConfigureAwait(false);
 
         token.ThrowIfCancellationRequested();
-        reportStatus?.Invoke($"正在转换并发布 · {track.Title}");
+        reportStatus?.Invoke(I18n.T("pipeline.convert_publish", track.Title));
         await steps.PublishAsync(track, actor, token).ConfigureAwait(false);
 
         token.ThrowIfCancellationRequested();
-        reportStatus?.Invoke($"正在等待 Penumbra 重绘 · {track.Title}");
+        reportStatus?.Invoke(I18n.T("pipeline.wait_redraw", track.Title));
         await steps.RedrawAsync(actor, token).ConfigureAwait(false);
 
         token.ThrowIfCancellationRequested();
-        reportStatus?.Invoke($"正在触发动作 · {track.Title}");
+        reportStatus?.Invoke(I18n.T("pipeline.trigger_action", track.Title));
         await steps.TriggerAsync(actor, token).ConfigureAwait(false);
 
-        return $"已替换并触发动作 · {track.Title}";
+        return I18n.T("pipeline.done", track.Title);
     }
 }

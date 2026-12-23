@@ -19,7 +19,8 @@ public sealed class PulsarBroadcast(string directory, Action<BroadcastData?> pub
     private long cursor = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     private bool sent;
     private long retryAt;
-    public string Status { get; private set; } = "等待播放";
+    private string statusKey = "player.waiting_play";
+    public string Status => I18n.T(statusKey);
 
     public static BroadcastData Describe(BroadcastFile file, BroadcastFrame frame, long epoch)
     {
@@ -52,14 +53,14 @@ public sealed class PulsarBroadcast(string directory, Action<BroadcastData?> pub
             source = frame.File;
             cancel = new();
             var token = cancel.Token;
-            Status = "正在准备广播音频…";
+            statusKey = "broadcast.preparing";
             encoding = Task.Run(() => EncodeAsync(frame.File, token), token);
         }
         if (encoding is not { IsCompleted: true } job) return;
         if (!job.IsCompletedSuccessfully)
         {
             _ = job.Exception;
-            Status = "广播编码失败，请检查文件格式与可用空间";
+            statusKey = "broadcast.encode_failed";
             return;
         }
         if (sentEpoch == frame.Epoch || Environment.TickCount64 < retryAt) return;
@@ -68,12 +69,12 @@ public sealed class PulsarBroadcast(string directory, Action<BroadcastData?> pub
             publish(Describe(job.Result, frame, ++cursor));
             sent = true;
             sentEpoch = frame.Epoch;
-            Status = frame.Playing ? "已提交广播" : "已提交暂停";
+            statusKey = frame.Playing ? "broadcast.sent_play" : "broadcast.sent_pause";
         }
         catch (Exception)
         {
             retryAt = Environment.TickCount64 + 3000;
-            Status = "提交失败，稍后重试";
+            statusKey = "broadcast.send_failed";
         }
     }
 
@@ -86,11 +87,11 @@ public sealed class PulsarBroadcast(string directory, Action<BroadcastData?> pub
 
     public void Clear(bool notify = true)
     {
-        Status = "等待播放";
+        statusKey = "player.waiting_play";
         if (sent && notify)
         {
             try { publish(null); }
-            catch (Exception) { Status = "未能提交停止通知"; }
+            catch (Exception) { statusKey = "broadcast.stop_failed"; }
         }
         sent = false;
         source = null;

@@ -46,7 +46,7 @@ public sealed class TrackSources(IEnumerable<ITrackSource> providers)
     }
 
     public OnlineProvider Online(string sourceId) => online.TryGetValue(sourceId, out var provider)
-        ? provider : throw new InvalidOperationException("该联网音源已关闭或移除，请重新选择音源。");
+        ? provider : throw new InvalidOperationException(I18n.T("provider.source_disabled"));
 
     private ITrackSource Resolve(Track track) => sources.TryGetValue(track.SourceId, out var source)
         ? source : Online(track.SourceId);

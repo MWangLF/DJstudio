@@ -1,6 +1,7 @@
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using DJstudio.Core.Playback;
+using static DJstudio.Core.I18n;
 using static DJstudio.UI.StudioStyle;
 
 namespace DJstudio.UI;
@@ -27,7 +28,7 @@ internal static class MusicTimelineView
             var avail = width - clockWidth - 6 * G;
             if (onLyricToggle != null && avail > 44 * G)
             {
-                var caption = string.IsNullOrWhiteSpace(lyricButtonText) ? (loop ? "循环" : status) : lyricButtonText;
+                var caption = string.IsNullOrWhiteSpace(lyricButtonText) ? (loop ? T("common.loop") : status) : lyricButtonText;
                 var (pillMin, pillSize) = MeasureLyricPill(origin, avail, caption);
 
                 ImGui.SetCursorScreenPos(pillMin);
@@ -38,11 +39,11 @@ internal static class MusicTimelineView
                 DrawLyricPillVisual(draw, origin, avail, caption, lyricOpen, lyricHovered, detailAlpha);
 
                 if (lyricHovered && !AnyComboVisible && !IsContextMenuOpen)
-                    ShowTooltip(lyricOpen ? "点击收起歌词预览" : "点击展开歌词预览");
+                    ShowTooltip(T(lyricOpen ? "timeline.click_collapse" : "timeline.click_expand"));
             }
             else
             {
-                Label(origin + new Vector2(0, 11 * G), width - clockWidth - 5 * G, loop ? "循环" : status, WithAlpha(Muted, detailAlpha));
+                Label(origin + new Vector2(0, 11 * G), width - clockWidth - 5 * G, loop ? T("common.loop") : status, WithAlpha(Muted, detailAlpha));
             }
         }
         if (!compact || valid) Label(clockPoint, clockWidth, clock, Ink);
@@ -57,7 +58,7 @@ internal static class MusicTimelineView
             ImGui.InvisibleButton("##seek" + seekId, new Vector2(length, 18 * G));
             var hover = Math.Clamp((ImGui.GetMousePos().X - origin.X) / length, 0, 1) * total!.Value;
             if ((ImGui.IsItemActive() || ImGui.IsItemHovered()) && !AnyComboVisible && !IsContextMenuOpen)
-                ShowTooltip($"跳转到 {Clock(hover)} · {status}");
+                ShowTooltip(T("timeline.seek_tip", Clock(hover), status));
             if (ImGui.IsItemActive()) pos = hover;
             if (ImGui.IsItemDeactivated() && ImGui.IsMouseReleased(ImGuiMouseButton.Left)) target = hover;
         }
@@ -81,15 +82,15 @@ internal static class MusicTimelineView
         ImGui.Dummy(new Vector2(width, (compact ? 20 : 40) * G));
         if (!lyricHovered && ImGui.IsItemHovered() && game is { } track && !AnyComboVisible && !IsContextMenuOpen)
         {
-            var lines = new List<string> { $"角色音乐 · {track.Title}" };
+            var lines = new List<string> { T("timeline.char_header", track.Title) };
             if (track.Timing is { } timing)
             {
-                lines.Add($"游戏播放位置  {track.Position:F3} 秒 · Audio {timing.AudioIndex}");
-                if (loop) lines.Add($"循环区间  {timing.LoopStart:F3} – {timing.LoopEnd:F3} 秒");
+                lines.Add(T("timeline.game_pos", track.Position, timing.AudioIndex));
+                if (loop) lines.Add(T("timeline.loop_range", timing.LoopStart, timing.LoopEnd));
             }
-            else lines.Add("无法确定音轨或时长");
+            else lines.Add(T("timeline.no_timing"));
             if (track.CuePath != null) lines.Add($"{track.CuePath} · Sound {track.SoundIndex}");
-            if (track.CueFrame.HasValue) lines.Add($"动作声音事件  第 {track.CueFrame} 帧");
+            if (track.CueFrame.HasValue) lines.Add(T("timeline.cue_frame", track.CueFrame));
             ShowTooltip(string.Join('\n', lines));
         }
         else if (!lyricHovered) Hint(status);
@@ -121,7 +122,7 @@ internal static class MusicTimelineView
         var badgeMax = new Vector2(badgeMin.X + badgeW, pillMax.Y - 2.5f * G);
         var badgeBg = lyricOpen ? Accent : Tint;
         draw.AddRectFilled(badgeMin, badgeMax, ImGui.GetColorU32(WithAlpha(badgeBg, detailAlpha)), 3 * G);
-        var badgeText = "词";
+        var badgeText = T("timeline.badge_lyric");
         var badgeTextW = ImGui.CalcTextSize(badgeText).X;
         Label(draw, new Vector2(badgeMin.X + (badgeW - badgeTextW) * 0.5f, (badgeMin.Y + badgeMax.Y) * 0.5f),
             badgeW, badgeText, WithAlpha(lyricOpen ? Ink : Highlight, detailAlpha));

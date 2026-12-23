@@ -13,11 +13,11 @@ public static class PenumbraPathReader
     {
         token.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root))
-            throw new ArgumentException("Penumbra 模组根目录无效。", nameof(root));
+            throw new ArgumentException(I18n.T("penumbra.err_mod_root_invalid"), nameof(root));
         if (string.IsNullOrWhiteSpace(directoryName) || directoryName.EndsWith('.') || directoryName.EndsWith(' ') ||
             directoryName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
             directoryName.Any(c => char.IsControl(c) || c is '/' or '\\' or ':' or '"' or '<' or '>' or '|' or '?' or '*'))
-            throw new ArgumentException("Penumbra 模组目录名必须是单个有效的目录名。", nameof(directoryName));
+            throw new ArgumentException(I18n.T("penumbra.err_dir_name"), nameof(directoryName));
 
         var directory = new DirectoryInfo(Path.Combine(Path.GetFullPath(root), directoryName));
         var manifestPath = Path.Combine(directory.FullName, "meta.json");
@@ -26,11 +26,11 @@ public static class PenumbraPathReader
         var manifest = document.RootElement;
         if (manifest.ValueKind != JsonValueKind.Object || !manifest.TryGetProperty("FileVersion", out var version) ||
             version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var fileVersion) || fileVersion != 4)
-            throw new InvalidDataException($"需要 Penumbra v4 模组清单（{manifestPath}）。");
+            throw new InvalidDataException(I18n.T("penumbra.err_manifest_v4_file", manifestPath));
 
         var locations = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         if (TryReadProperty(manifest, "DefaultData", JsonValueKind.Object, out var defaultData))
-            ReadContainer(defaultData, "默认（DefaultData）", locations, token);
+            ReadContainer(defaultData, I18n.T("penumbra.default_data"), locations, token);
         if (TryReadProperty(manifest, "Groups", JsonValueKind.Array, out var groups))
         {
             var groupNumber = 0;
@@ -68,7 +68,7 @@ public static class PenumbraPathReader
         using var stream = new FileStream(manifestPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         var length = stream.Length;
         if (length > MaxManifestBytes)
-            throw new InvalidDataException($"Penumbra 模组清单超过 {MaxManifestBytes / (1024 * 1024)} MiB（{manifestPath}）。");
+            throw new InvalidDataException(I18n.T("penumbra.err_manifest_size", MaxManifestBytes / (1024 * 1024), manifestPath));
 
         var bytes = new byte[(int)length];
         var offset = 0;
@@ -77,13 +77,13 @@ public static class PenumbraPathReader
             token.ThrowIfCancellationRequested();
             var count = stream.Read(bytes.AsSpan(offset, Math.Min(ReadBlockBytes, bytes.Length - offset)));
             if (count == 0)
-                throw new IOException($"Penumbra 模组清单在读取期间缩短（{manifestPath}）。");
+                throw new IOException(I18n.T("penumbra.err_manifest_shorter", manifestPath));
             offset += count;
         }
 
         token.ThrowIfCancellationRequested();
         if (stream.ReadByte() != -1)
-            throw new IOException($"Penumbra 模组清单在读取期间增长（{manifestPath}）。");
+            throw new IOException(I18n.T("penumbra.err_manifest_longer", manifestPath));
         return bytes;
     }
 
@@ -92,7 +92,7 @@ public static class PenumbraPathReader
         var attributes = File.GetAttributes(path);
         if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0 ||
             ((attributes & FileAttributes.Directory) != 0) != directoryExpected)
-            throw new IOException($"Penumbra 清单路径包含重解析点或文件类型不符（{path}）。");
+            throw new IOException(I18n.T("penumbra.err_manifest_reparse", path));
     }
 
     private static JsonDocument ParseManifest(byte[] bytes, string manifestPath)
@@ -106,7 +106,7 @@ public static class PenumbraPathReader
         }
         catch (JsonException ex)
         {
-            throw new InvalidDataException($"Penumbra 模组清单不是有效的 JSON（{manifestPath}）。", ex);
+            throw new InvalidDataException(I18n.T("penumbra.err_manifest_json", manifestPath), ex);
         }
     }
 
@@ -116,8 +116,8 @@ public static class PenumbraPathReader
         var type = ReadText(group, "Type") ?? "Single";
         var (property, kind) = type switch
         {
-            "Single" or "Multi" => ("Options", "选项"),
-            "Combining" => ("Containers", "组合"),
+            "Single" or "Multi" => ("Options", I18n.T("penumbra.kind_option")),
+            "Combining" => ("Containers", I18n.T("penumbra.kind_container")),
             _ => (null, null),
         };
         if (property is null || !TryReadProperty(group, property, JsonValueKind.Array, out var containers))
@@ -131,7 +131,7 @@ public static class PenumbraPathReader
             RequireObject(container, property);
             ++containerNumber;
             var containerName = ReadLocationName(container, containerNumber);
-            ReadContainer(container, $"组「{groupName}」 / {kind}「{containerName}」", locations, token);
+            ReadContainer(container, I18n.T("penumbra.group_label", groupName, kind!, containerName), locations, token);
         }
     }
 
@@ -180,14 +180,14 @@ public static class PenumbraPathReader
         if (!parent.TryGetProperty(name, out value) || value.ValueKind == JsonValueKind.Null)
             return false;
         if (value.ValueKind != kind)
-            throw new InvalidDataException($"Penumbra 模组清单字段 {name} 的类型无效。");
+            throw new InvalidDataException(I18n.T("penumbra.err_manifest_field_type", name));
         return true;
     }
 
     private static void RequireObject(JsonElement value, string property)
     {
         if (value.ValueKind != JsonValueKind.Object)
-            throw new InvalidDataException($"Penumbra 模组清单的 {property} 条目必须是对象。");
+            throw new InvalidDataException(I18n.T("penumbra.err_manifest_entry_obj", property));
     }
 
     private static string ReadLocationName(JsonElement element, int number)

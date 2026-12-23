@@ -22,9 +22,9 @@ public sealed class BeefwebClient : IDisposable
     private readonly SemaphoreSlim serial = new(1, 1);
     private readonly object sync = new();
     private bool disposed;
-    private Sample latest = Empty(0, "正在连接 Beefweb…");
+    private Sample latest = EmptyKey(0, "beefweb.connecting");
 
-    private sealed record Sample(BeefwebSnapshot Snapshot, BeefwebTrack? Track, bool Connected, long Timestamp);
+    private sealed record Sample(BeefwebSnapshot Snapshot, BeefwebTrack? Track, bool Connected, long Timestamp, string? StatusKey = null);
     private sealed class RequestError(string message) : InvalidOperationException(message);
 
     public BeefwebClient(int port = 8880, string username = "", string password = "", bool useSse = true)
@@ -60,6 +60,7 @@ public sealed class BeefwebClient : IDisposable
             lock (sync)
             {
                 var value = latest.Snapshot;
+                if (latest.StatusKey is { } key) value = value with { Status = I18n.T(key) };
                 if (!value.Playing) return value;
                 return value with { Position = PositionAt(latest, clock.GetTimestamp()) };
             }
@@ -77,6 +78,9 @@ public sealed class BeefwebClient : IDisposable
     private static Sample Empty(long epoch, string status) =>
         new(new(null, "", "", false, 0, 0, epoch, status), null, false, 0);
 
+    private static Sample EmptyKey(long epoch, string statusKey) =>
+        new(new(null, "", "", false, 0, 0, epoch, I18n.T(statusKey)), null, false, 0, statusKey);
+
     private void Disconnect(string status)
     {
         lock (sync)
@@ -91,7 +95,7 @@ public sealed class BeefwebClient : IDisposable
         {
             if (disposed) return;
             disposed = true;
-            latest = Empty(latest.Snapshot.Epoch + 1, "已关闭 Beefweb 连接。");
+            latest = EmptyKey(latest.Snapshot.Epoch + 1, "beefweb.closed");
         }
         lifetime.Cancel();
         http.Dispose();
@@ -185,7 +189,7 @@ public sealed class BeefwebClient : IDisposable
         BeefwebTrack? track;
         BeefwebSnapshot value;
         try { (track, value) = BeefwebTrack.Parse(bytes); }
-        catch (Exception) { throw new RequestError("Beefweb 返回的播放状态无效，请检查组件版本。"); }
+        catch (Exception) { throw new RequestError(I18n.T("beefweb.bad_state")); }
         lock (sync)
         {
             token.ThrowIfCancellationRequested();
@@ -210,8 +214,8 @@ public sealed class BeefwebClient : IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 var code = (int)response.StatusCode;
-                throw new RequestError(code is 401 or 403 ? $"Beefweb 拒绝访问（HTTP {code}），请检查账号和密码。" :
-                    $"Beefweb 请求失败（HTTP {code}）。");
+                throw new RequestError(code is 401 or 403 ? I18n.T("beefweb.auth_err", code) :
+                    I18n.T("beefweb.http_err", code));
             }
             if (request.Method == HttpMethod.Post) return [];
             await response.Content.LoadIntoBufferAsync(ResponseLimit, timeout.Token).ConfigureAwait(false);
@@ -223,9 +227,9 @@ public sealed class BeefwebClient : IDisposable
             token.ThrowIfCancellationRequested();
             throw new RequestError(ex switch
             {
-                OperationCanceledException => "Beefweb 请求超时。",
-                HttpRequestException { HttpRequestError: HttpRequestError.ConfigurationLimitExceeded } => "Beefweb 响应超过大小限制。",
-                _ => "无法连接本机 Beefweb，请检查 foobar2000、组件和端口。",
+                OperationCanceledException => I18n.T("beefweb.timeout"),
+                HttpRequestException { HttpRequestError: HttpRequestError.ConfigurationLimitExceeded } => I18n.T("beefweb.too_large"),
+                _ => I18n.T("beefweb.unreachable"),
             });
         }
     }
@@ -239,7 +243,7 @@ public sealed class BeefwebClient : IDisposable
     public Task ControlAsync(string action, long expectedEpoch, CancellationToken token)
     {
         if (action is not ("pause" or "play" or "next" or "stop"))
-            throw new ArgumentException("仅支持 pause、play、next 和 stop。", nameof(action));
+            throw new ArgumentException(I18n.T("beefweb.bad_action"), nameof(action));
         return CommandAsync(action, 0, expectedEpoch, token);
     }
 
@@ -257,7 +261,7 @@ public sealed class BeefwebClient : IDisposable
                 var before = await ReadAsync(ct).ConfigureAwait(false);
                 CheckEpoch(before.Snapshot.Epoch);
                 if (action == "seek" && (before.Track == null || before.Snapshot.Duration <= 0 || seconds > before.Snapshot.Duration))
-                    throw new InvalidOperationException("当前曲目无法跳播，或目标时间超出曲目时长。");
+                    throw new InvalidOperationException(I18n.T("beefweb.cant_seek"));
                 using var request = new HttpRequestMessage(HttpMethod.Post, action == "seek" ? "player" : "player/" + action);
                 Seek? seek = null;
                 if (action == "seek")
@@ -283,7 +287,7 @@ public sealed class BeefwebClient : IDisposable
                     };
                     if (ok) return;
                 }
-                throw new InvalidOperationException($"Beefweb 已接收 {action}，但回读的播放状态与预期不符。");
+                throw new InvalidOperationException(I18n.T("beefweb.state_mismatch", action));
             }
             catch (RequestError ex) { Disconnect(ex.Message); throw; }
             finally { serial.Release(); }
@@ -296,7 +300,7 @@ public sealed class BeefwebClient : IDisposable
 
         void CheckEpoch(long epoch)
         {
-            if (epoch != expectedEpoch) throw new InvalidOperationException("播放器状态已变化，请按最新进度重试。");
+            if (epoch != expectedEpoch) throw new InvalidOperationException(I18n.T("beefweb.epoch_changed"));
         }
     }
 }

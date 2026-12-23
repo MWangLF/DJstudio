@@ -3,6 +3,7 @@ using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
 using Dalamud.Plugin.Ipc.Exceptions;
 using Dalamud.Plugin.Services;
+using DJstudio.Core;
 
 namespace DJstudio.Penumbra;
 
@@ -34,7 +35,7 @@ internal sealed class PenumbraBrowse : IDisposable
         ipc.CheckBrowseEndpoints();
         var root = ipc.Root;
         if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root))
-            throw new InvalidOperationException("请先在 Penumbra 中设置模组根目录。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_need_root"));
 
         var mods = ipc.GetModList()
             .Select(mod => new ModBrowseItem(mod.Key, mod.Value))
@@ -58,7 +59,7 @@ internal sealed class PenumbraBrowse : IDisposable
         if (disposed || string.IsNullOrWhiteSpace(directory))
             return;
 
-        if (ImGui.Button("在 DJstudio 中浏览音效##DJstudioPenumbraBrowse"))
+        if (ImGui.Button($"{I18n.T("penumbra.browse_btn")}##DJstudioPenumbraBrowse"))
             _ = framework.RunOnFrameworkThread(() => OpenRegisteredMod(directory));
     }
 

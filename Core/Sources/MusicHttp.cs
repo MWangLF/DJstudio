@@ -56,13 +56,13 @@ public sealed class MusicHttp : IDisposable
     {
         if (uri is not { IsAbsoluteUri: true, Scheme: "http" or "https" } || uri.GetLeftPart(UriPartial.Authority).Contains('@') ||
             uri.Port == 0 || uri.IsLoopback || uri.HostNameType is UriHostNameType.Basic or UriHostNameType.Unknown)
-            throw new MusicError("只允许不含用户名和密码的公网 HTTP 或 HTTPS 地址。");
+            throw new MusicError(I18n.T("http.err_url_scheme"));
 
         var host = uri.IdnHost.TrimEnd('.');
         if (IPAddress.TryParse(host, out var address) ? !IsPublic(address) :
             !host.Contains('.') || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) ||
             host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase))
-            throw new MusicError("不允许访问本机、内网或保留地址。");
+            throw new MusicError(I18n.T("http.err_private_host"));
     }
 
     private static readonly IPNetwork GlobalV6 = IPNetwork.Parse("2000::/3");
@@ -86,7 +86,7 @@ public sealed class MusicHttp : IDisposable
         var text = Encoding.UTF8.GetString(data.GetBuffer(), 0, (int)data.Length).TrimStart('\uFEFF');
         if (string.IsNullOrWhiteSpace(text) || text.AsSpan().TrimStart().StartsWith("<html", StringComparison.OrdinalIgnoreCase) ||
             text.AsSpan().TrimStart().StartsWith("<!doctype html", StringComparison.OrdinalIgnoreCase))
-            throw new MusicError("音源返回了空内容或网页，请检查音源是否可用。");
+            throw new MusicError(I18n.T("http.err_empty_or_html"));
         return text;
     }
 
@@ -120,7 +120,7 @@ public sealed class MusicHttp : IDisposable
             {
                 File.Delete(path);
                 token.ThrowIfCancellationRequested();
-                throw new MusicError("无法写入临时音频文件，请检查临时目录权限及剩余空间。");
+                throw new MusicError(I18n.T("http.err_temp_write"));
             }
         }
     }
@@ -144,7 +144,7 @@ public sealed class MusicHttp : IDisposable
                     // The system proxy itself is trusted and may legitimately listen on loopback.
                     var addresses = await Dns.GetHostAddressesAsync(uri.IdnHost, ct).ConfigureAwait(false);
                     if (addresses.Length == 0 || !addresses.All(IsPublic))
-                        throw new MusicError("音源域名未解析到安全的公网地址。");
+                        throw new MusicError(I18n.T("http.err_dns_private"));
                     var ip = addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) ?? addresses[0];
                     request.RequestUri = new UriBuilder(uri) { Host = ip.ToString() }.Uri;
                     request.Headers.Host = uri.IsDefaultPort ? uri.IdnHost : $"{uri.IdnHost}:{uri.Port}";
@@ -160,16 +160,16 @@ public sealed class MusicHttp : IDisposable
                 using var response = await transport.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308)
                 {
-                    if (hop >= 5) throw new MusicError("音源重定向次数过多。");
+                    if (hop >= 5) throw new MusicError(I18n.T("http.err_too_many_redirects"));
                     if (response.Headers.Location is not { } location || !Uri.TryCreate(uri, location, out var next))
-                        throw new MusicError("音源返回了无效的重定向地址。");
+                        throw new MusicError(I18n.T("http.err_bad_redirect"));
                     uri = next;
                     continue;
                 }
                 if (!response.IsSuccessStatusCode) throw ResponseError(response);
                 var type = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
                 if (resource != Resource.Text && (type is "text/html" or "application/xhtml+xml" || type?.Contains("json") == true))
-                    throw new MusicError("音源返回了网页或错误信息，无法读取所需内容。");
+                    throw new MusicError(I18n.T("http.err_html_error"));
                 return await ReadLimitedAsync(response.Content, resource, ct).ConfigureAwait(false);
             }
         }
@@ -179,12 +179,12 @@ public sealed class MusicHttp : IDisposable
             // Transport errors can contain signed URLs, including in nested exceptions.
             token.ThrowIfCancellationRequested();
             if (ct.IsCancellationRequested || ex is OperationCanceledException)
-                throw new TimeoutException("音源请求超时，请稍后重试。");
+                throw new TimeoutException(I18n.T("http.err_timeout"));
             throw new MusicError(ex switch
             {
-                SocketException or HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError } => "无法解析音源域名，请检查网络。",
-                HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } => "无法建立安全连接，请检查音源证书。",
-                _ => "音源请求失败，请检查网络、代理或音源是否可用。",
+                SocketException or HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError } => I18n.T("http.err_dns"),
+                HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } => I18n.T("http.err_tls"),
+                _ => I18n.T("http.err_generic"),
             });
         }
     }
@@ -197,7 +197,7 @@ public sealed class MusicHttp : IDisposable
             while (gdRequests.TryPeek(out var first) && now - first >= 60_000) gdRequests.Dequeue();
             var wait = gdRequests.Count < 5 ? 0 : gdRequests.ElementAt(gdRequests.Count - 5) + 10_000 - now;
             if (gdRequests.Count >= 10) wait = Math.Max(wait, gdRequests.Peek() + 60_000 - now);
-            if (wait > 0) throw new MusicError($"GD 音源请求过于频繁，请等待 {(wait + 999) / 1000} 秒后重试。");
+            if (wait > 0) throw new MusicError(I18n.T("http.err_gd_ratelimit", (wait + 999) / 1000));
             gdRequests.Enqueue(now);
         }
     }
@@ -205,29 +205,29 @@ public sealed class MusicHttp : IDisposable
     private static MusicError ResponseError(HttpResponseMessage response)
     {
         var code = (int)response.StatusCode;
-        var reason = code switch
+        var reason = I18n.T(code switch
         {
-            401 or 403 => "音源拒绝访问，链接可能已失效",
-            404 or 410 => "未找到歌曲或链接已失效",
-            429 => "请求过于频繁",
-            503 => "音源服务暂时不可用",
-            521 => "音源服务器拒绝了网关连接",
-            522 or 523 or 524 => "网关暂时无法连接音源服务器",
-            _ => "音源请求失败",
-        };
+            401 or 403 => "http.status_403",
+            404 or 410 => "http.status_404",
+            429 => "http.status_429",
+            503 => "http.status_503",
+            521 => "http.status_521",
+            522 or 523 or 524 => "http.status_522",
+            _ => "http.status_other",
+        });
         var retry = response.Headers.RetryAfter;
         var delay = retry?.Delta ?? retry?.Date - DateTimeOffset.UtcNow;
-        var hint = delay > TimeSpan.Zero ? $"请等待 {Math.Ceiling(delay.Value.TotalSeconds)} 秒后重试" : "请稍后重试";
-        return new MusicError($"{reason}（HTTP {code}），{hint}。", code, delay);
+        var hint = delay > TimeSpan.Zero ? I18n.T("http.retry_wait", Math.Ceiling(delay.Value.TotalSeconds)) : I18n.T("http.retry_later");
+        return new MusicError(I18n.T("http.response_error", reason, code, hint), code, delay);
     }
 
     private static async Task<MemoryStream> ReadLimitedAsync(HttpContent content, Resource resource, CancellationToken token)
     {
         var (limit, error) = resource switch
         {
-            Resource.Audio => (AudioLimit, "音频超过 128 MiB 上限。"),
-            Resource.Cover => (CoverLimit, "封面超过 4 MiB 上限。"),
-            _ => (TextLimit, "音源文本超过 2 MiB 上限。"),
+            Resource.Audio => (AudioLimit, I18n.T("http.limit_audio")),
+            Resource.Cover => (CoverLimit, I18n.T("http.limit_cover")),
+            _ => (TextLimit, I18n.T("http.limit_text")),
         };
         var length = content.Headers.ContentLength;
         if (length > limit) throw new MusicError(error);
@@ -242,7 +242,7 @@ public sealed class MusicHttp : IDisposable
             if (data.Length + count > limit) throw new MusicError(error);
             data.Write(buffer, 0, count);
         }
-        if (length.HasValue && data.Length != length) throw new MusicError("音源响应不完整，请重试。");
+        if (length.HasValue && data.Length != length) throw new MusicError(I18n.T("http.err_incomplete"));
         data.Position = 0;
         return data;
     }
@@ -252,7 +252,7 @@ public sealed class MusicHttp : IDisposable
     {
         TemporaryAudio file => Path.GetExtension(file.Name),
         MemoryStream data when data.TryGetBuffer(out var bytes) => DetectAudio(bytes.AsSpan()),
-        _ => throw new MusicError("无法识别音频格式。"),
+        _ => throw new MusicError(I18n.T("http.err_unknown_fmt")),
     };
 
     private static string DetectAudio(ReadOnlySpan<byte> bytes)
@@ -290,7 +290,7 @@ public sealed class MusicHttp : IDisposable
             var size = (version == 3 ? 144000 : 72000) * bitrates[bytes[2] >> 4] / rate + ((bytes[2] >> 1) & 1);
             if (bytes.Length >= size) return ".mp3";
         }
-        throw new MusicError("返回内容不是有效音频，或音频格式不受支持。");
+        throw new MusicError(I18n.T("http.err_invalid_audio"));
     }
 
     // Media Foundation must reopen the path on Windows, which may fail with DeleteOnClose.

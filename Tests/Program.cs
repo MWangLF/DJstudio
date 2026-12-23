@@ -24,6 +24,7 @@ try
     if (args.Length == 3)
         await CheckAdpcm(args[0], args[1], temp.FullName, args[2]);
     CoverArtTests.Run();
+    I18nTests.Run();
     await MusicHttpTests.Check();
     await OnlineSourceTests.Check(temp.FullName);
     await NeteaseFallbackTests.Check();

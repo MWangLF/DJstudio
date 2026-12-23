@@ -4,13 +4,14 @@ using Dalamud.Interface;
 using Dalamud.Interface.Windowing;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
+using static DJstudio.Core.I18n;
 using static DJstudio.UI.StudioStyle;
 
 namespace DJstudio.UI;
 
 internal sealed partial class StudioWindow
 {
-    private static readonly string[] PlaybackModes = ["本地预听", "锚定替换", "Pulsar"];
+    private static string[] PlaybackModes() => [T("mode.local"), T("mode.anchored"), T("mode.pulsar")];
     private RectF? lastMainRect, lastMiniRect, pendingMainRect;
     private Vector2? pendingMiniPos;
     private bool pendingSwitchToMini, pendingSwitchToMain, focusMini, focusTransition;
@@ -38,7 +39,7 @@ internal sealed partial class StudioWindow
     {
         private readonly StudioWindow owner;
 
-        public MiniWindow(StudioWindow owner) : base("DJstudio 迷你播放器")
+        public MiniWindow(StudioWindow owner) : base($"{T("window.mini")}###DJstudioMini")
         {
             this.owner = owner;
             Size = new Vector2(440, 82);
@@ -51,6 +52,7 @@ internal sealed partial class StudioWindow
 
         public override void PreDraw()
         {
+            WindowName = $"{T("window.mini")}###DJstudioMini";
             Push(mini: true);
             if (owner.pendingMiniPos is { } pos)
             {
@@ -80,7 +82,7 @@ internal sealed partial class StudioWindow
     {
         private readonly StudioWindow owner;
 
-        public TransitionWindow(StudioWindow owner) : base("DJstudio 过渡##DJstudioModeTransition")
+        public TransitionWindow(StudioWindow owner) : base($"{T("window.transition")}###DJstudioModeTransition")
         {
             this.owner = owner;
             Flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove |
@@ -92,6 +94,7 @@ internal sealed partial class StudioWindow
 
         public override void PreDraw()
         {
+            WindowName = $"{T("window.transition")}###DJstudioModeTransition";
             Push();
             ImGui.PushStyleColor(ImGuiCol.WindowBg, Vector4.Zero);
             ImGui.PushStyleColor(ImGuiCol.Border, Vector4.Zero);
@@ -232,20 +235,20 @@ internal sealed partial class StudioWindow
         var active = game != null ? game.Value.Track : snapshot.Current;
         var preview = !sending && game == null && snapshot.Current == null && currentPage == Page.Local ? localSelection : null;
         var title = external is { Title.Length: > 0 } ? external.Title : game?.Title ??
-            (active != null ? SongName(active) : preview != null ? SongName(preview) : "暂未播放");
-        var mode = PlaybackModes[(int)snapshot.Mode];
-        var detail = game != null ? "角色音乐" : preview != null ? "已选 · 未播放" : mode;
+            (active != null ? SongName(active) : preview != null ? SongName(preview) : T("common.not_playing"));
+        var mode = PlaybackModes()[(int)snapshot.Mode];
+        var detail = game != null ? T("player.character_music") : preview != null ? T("player.selected_idle") : mode;
         if (anchored && activeAnchored != null && (game == null || game.Value.Track != null))
-            detail += " · " + activeAnchored.DisplayName;
-        if (snapshot.Interrupted) detail = "锚定队列已暂停";
-        else if (sending) detail = "Pulsar · " + (snapshot.External ? "Beefweb" : "队列");
-        else if (snapshot.State == PlaybackState.Paused && game == null) detail = "预听已暂停";
-        var status = sending ? pulsar.CommandError ?? pulsar.Status : game != null ? "角色音乐" : snapshot.State switch
+            detail += " · " + AnchoredDisplayName(activeAnchored);
+        if (snapshot.Interrupted) detail = T("player.anchored_paused");
+        else if (sending) detail = T(snapshot.External ? "player.pulsar_beefweb" : "player.pulsar_queue");
+        else if (snapshot.State == PlaybackState.Paused && game == null) detail = T("player.preview_paused");
+        var status = sending ? pulsar.CommandError ?? pulsar.Status : game != null ? T("player.character_music") : snapshot.State switch
         {
-            PlaybackState.Loading => anchored ? "正在应用替换…" : "正在准备音频…",
-            PlaybackState.Paused => anchored ? "等待手动重播" : "预听已暂停",
-            PlaybackState.Playing => anchored ? music.Status ?? "等待角色音乐" : "正在预听",
-            _ => music.Status ?? (snapshot.Entries.Length > 0 ? "等待播放队首" : preview == null ? "等待播放" : "已选 · 未播放"),
+            PlaybackState.Loading => T(anchored ? "player.applying_replace" : "player.preparing_audio"),
+            PlaybackState.Paused => T(anchored ? "player.waiting_replay" : "player.preview_paused"),
+            PlaybackState.Playing => anchored ? music.Status ?? T("player.waiting_char_music") : T("player.previewing"),
+            _ => music.Status ?? (snapshot.Entries.Length > 0 ? T("player.waiting_head") : preview == null ? T("player.waiting_play") : T("player.selected_idle")),
         };
         var showPause = snapshot.ShowPause;
         var paused = external != null ? !external.Playing : snapshot.State == PlaybackState.Paused;
@@ -351,12 +354,12 @@ internal sealed partial class StudioWindow
             if (pillAvail > 44 * G)
             {
                 var lyricText = GetTimelineLyricCaption(status);
-                var caption = string.IsNullOrWhiteSpace(lyricText) ? (loop ? "循环" : status) : lyricText;
+                var caption = string.IsNullOrWhiteSpace(lyricText) ? (loop ? T("common.loop") : status) : lyricText;
                 MusicTimelineView.DrawLyricPillVisual(draw, timeOrigin, pillAvail, caption, lyricPreviewOpen, lyricHovered: false, mainAlpha);
             }
             else if (pillAvail > 8 * G)
             {
-                Label(draw, timeOrigin + new Vector2(0, 11 * G), pillAvail, loop ? "循环" : status, WithAlpha(Muted, mainAlpha));
+                Label(draw, timeOrigin + new Vector2(0, 11 * G), pillAvail, loop ? T("common.loop") : status, WithAlpha(Muted, mainAlpha));
             }
             if (validTime)
                 MusicTimelineView.DrawScaleTicks(draw, timeOrigin, barLength, barStart.Y, game, total!.Value, mainAlpha);
@@ -410,20 +413,20 @@ internal sealed partial class StudioWindow
         var active = game != null ? game.Value.Track : snapshot.Current;
         var preview = !sending && game == null && snapshot.Current == null && currentPage == Page.Local ? localSelection : null;
         var title = external is { Title.Length: > 0 } ? external.Title : game?.Title ??
-            (active != null ? SongName(active) : preview != null ? SongName(preview) : "暂未播放");
-        var mode = PlaybackModes[(int)snapshot.Mode];
-        var detail = game != null ? "角色音乐" : preview != null ? "已选 · 未播放" : mode;
+            (active != null ? SongName(active) : preview != null ? SongName(preview) : T("common.not_playing"));
+        var mode = PlaybackModes()[(int)snapshot.Mode];
+        var detail = game != null ? T("player.character_music") : preview != null ? T("player.selected_idle") : mode;
         if (anchored && activeAnchored != null && (game == null || game.Value.Track != null))
-            detail += " · " + activeAnchored.DisplayName;
-        if (snapshot.Interrupted) detail = "锚定队列已暂停";
-        else if (sending) detail = "Pulsar · " + (snapshot.External ? "Beefweb" : "队列");
-        else if (snapshot.State == PlaybackState.Paused && game == null) detail = "预听已暂停";
-        var status = sending ? pulsar.CommandError ?? pulsar.Status : game != null ? "角色音乐" : snapshot.State switch
+            detail += " · " + AnchoredDisplayName(activeAnchored);
+        if (snapshot.Interrupted) detail = T("player.anchored_paused");
+        else if (sending) detail = T(snapshot.External ? "player.pulsar_beefweb" : "player.pulsar_queue");
+        else if (snapshot.State == PlaybackState.Paused && game == null) detail = T("player.preview_paused");
+        var status = sending ? pulsar.CommandError ?? pulsar.Status : game != null ? T("player.character_music") : snapshot.State switch
         {
-            PlaybackState.Loading => anchored ? "正在应用替换…" : "正在准备音频…",
-            PlaybackState.Paused => anchored ? "等待手动重播" : "预听已暂停",
-            PlaybackState.Playing => anchored ? music.Status ?? "等待角色音乐" : "正在预听",
-            _ => music.Status ?? (snapshot.Entries.Length > 0 ? "等待播放队首" : preview == null ? "等待播放" : "已选 · 未播放"),
+            PlaybackState.Loading => T(anchored ? "player.applying_replace" : "player.preparing_audio"),
+            PlaybackState.Paused => T(anchored ? "player.waiting_replay" : "player.preview_paused"),
+            PlaybackState.Playing => anchored ? music.Status ?? T("player.waiting_char_music") : T("player.previewing"),
+            _ => music.Status ?? (snapshot.Entries.Length > 0 ? T("player.waiting_head") : preview == null ? T("player.waiting_play") : T("player.selected_idle")),
         };
         var mid = (mini ? 41 : 44) * G;
         var size = 54 * G;
@@ -440,7 +443,7 @@ internal sealed partial class StudioWindow
             coverDraw.AddRect(coverPos, coverEnd, ImGui.GetColorU32(WithAlpha(Highlight, 0.72f)), CardRadius);
             Icon(coverDraw, lyricPreviewOpen ? FontAwesomeIcon.ChevronDown : FontAwesomeIcon.ChevronUp,
                 coverPos + new Vector2(size * 0.5f, size * 0.36f), Ink);
-            var coverTag = lyricPreviewOpen ? "收起" : "歌词";
+            var coverTag = T(lyricPreviewOpen ? "player.cover_collapse" : "player.cover_lyrics");
             var coverTagW = ImGui.CalcTextSize(coverTag).X;
             Label(coverDraw, new Vector2(coverPos.X + (size - coverTagW) * 0.5f, coverPos.Y + size * 0.72f), size, coverTag, Highlight);
             if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
@@ -495,8 +498,8 @@ internal sealed partial class StudioWindow
         {
             ImGui.SetCursorScreenPos(start + new Vector2(next - 41 * G, mid - 17 * G));
             var paused = external != null ? !external.Playing : snapshot.State == PlaybackState.Paused;
-            var hint = snapshot.Interrupted ? "从头重播当前动作" : paused ? "继续播放" : "暂停播放";
-            if (IconButton("播放暂停", paused ? FontAwesomeIcon.Play : FontAwesomeIcon.Pause, hint, 34,
+            var hint = snapshot.Interrupted ? T("player.btn_replay_action") : paused ? T("player.btn_resume") : T("player.btn_pause");
+            if (IconButton("play_pause", paused ? FontAwesomeIcon.Play : FontAwesomeIcon.Pause, hint, 34,
                 enabled: external != null ? !pulsar.Busy && external.Duration > 0 : snapshot.CanPause, round: true))
             {
                 if (external != null) pulsar.Control(paused ? "play" : "pause", external.Epoch);
@@ -505,14 +508,14 @@ internal sealed partial class StudioWindow
         }
         ImGui.SetCursorScreenPos(start + new Vector2(next, mid - 18 * G));
         var hasNext = snapshot.HasNext;
-        if (IconButton("下一首", FontAwesomeIcon.StepForward, external != null ? "foobar2000 下一首" : !hasNext ? "没有下一首" :
-            snapshot.Current == null ? "播放队首" : "下一首", 36, true, external != null ? !pulsar.Busy : hasNext, true))
+        if (IconButton("next_track", FontAwesomeIcon.StepForward, external != null ? T("player.btn_next_fb") : !hasNext ? T("player.btn_no_next") :
+            snapshot.Current == null ? T("player.btn_play_head") : T("player.btn_next"), 36, true, external != null ? !pulsar.Busy : hasNext, true))
         {
             if (external != null) pulsar.Control("next", external.Epoch);
             else playback.Next(snapshot.RunId);
         }
         ImGui.SetCursorScreenPos(start + new Vector2(next + 43 * G, mid - 17 * G));
-        if (IconButton("停止", FontAwesomeIcon.Stop, anchored ? "停止队列并停用后续动作替换" : external != null ? "停止 foobar2000 播放" : "停止播放", 34,
+        if (IconButton("stop_play", FontAwesomeIcon.Stop, anchored ? T("player.btn_stop_anchored") : external != null ? T("player.btn_stop_fb") : T("player.btn_stop"), 34,
             enabled: external != null ? !pulsar.Busy : snapshot.Current != null, round: true))
         {
             if (external != null) pulsar.Control("stop", external.Epoch);
@@ -521,7 +524,7 @@ internal sealed partial class StudioWindow
         if (mini)
         {
             ImGui.SetCursorScreenPos(start + new Vector2(controls, mid - 16 * G));
-            if (IconButton("展开", FontAwesomeIcon.Expand, "返回主窗口", 32)) pendingSwitchToMain = true;
+            if (IconButton("expand_main", FontAwesomeIcon.Expand, T("player.btn_expand"), 32)) pendingSwitchToMain = true;
         }
         else
         {

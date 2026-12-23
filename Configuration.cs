@@ -9,6 +9,7 @@ public sealed record SavedNeteaseList(NeteaseKind Kind, string Id, string Name);
 public sealed class Configuration : IPluginConfiguration
 {
     public int Version { get; set; }
+    public string Language { get; set; } = Core.I18n.Auto;
     public List<string> MusicFolders { get; set; } = [];
     public List<string> MusicFiles { get; set; } = [];
     public string MusicFolderView { get; set; } = LibraryFolders.All;

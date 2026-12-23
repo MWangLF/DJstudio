@@ -2,6 +2,7 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
+using static DJstudio.Core.I18n;
 using static DJstudio.UI.StudioStyle;
 
 namespace DJstudio.UI;
@@ -155,7 +156,7 @@ internal sealed partial class StudioWindow
     {
         if (state.External)
         {
-            queueStatus = "正在跟随 foobar2000，请先切回 DJstudio 队列。";
+            queueStatus = L("queue.follow_external_err");
             return;
         }
         actionTrack = null;
@@ -180,45 +181,45 @@ internal sealed partial class StudioWindow
         {
             if (state.ShowPause)
             {
-                var pause = state.Interrupted ? "从头重播当前动作" : state.State == PlaybackState.Paused ? "继续播放" : "暂停播放";
+                var pause = state.Interrupted ? T("player.btn_replay_action") : state.State == PlaybackState.Paused ? T("player.btn_resume") : T("player.btn_pause");
                 var run = menuRunId;
                 menuEntries.Add(new(pause, state.CanPause, false, null, () => playback.TogglePause(run)));
             }
             var nextRun = menuRunId;
-            menuEntries.Add(new("下一首", state.HasNext, false, null, () => playback.Next(nextRun)));
-            menuEntries.Add(new("停止播放", true, false, null, () => playback.Stop(nextRun)));
+            menuEntries.Add(new(T("player.btn_next"), state.HasNext, false, null, () => playback.Next(nextRun)));
+            menuEntries.Add(new(T("player.btn_stop"), true, false, null, () => playback.Stop(nextRun)));
         }
         else
         {
-            var play = state.Mode == PlaybackMode.Anchored ? "替换并触发" : "播放";
+            var play = state.Mode == PlaybackMode.Anchored ? T("menu.replace_trigger") : T("menu.play");
             menuEntries.Add(new(play, !state.External, false, null, () => PlayRow(row)));
             if (!queued)
             {
                 var present = playback.Contains(track);
-                menuEntries.Add(new(present ? "已在队列中" : "加入队列", !present, false, null, () => playback.Enqueue(track)));
+                menuEntries.Add(new(present ? T("menu.in_queue") : T("menu.enqueue"), !present, false, null, () => playback.Enqueue(track)));
             }
         }
-        menuEntries.Add(new("用于动作", true, false, null, () =>
+        menuEntries.Add(new(T("menu.use_for_action"), true, false, null, () =>
         {
             actionTrack = selected = track;
             currentPage = Page.Actions;
         }));
         var key = config.BindingKey(track);
         var bound = config.LyricFiles.TryGetValue(key, out var file);
-        menuEntries.Add(new(bound ? "取消绑定" : "绑定歌词", true, false, bound ? file : null, () => EditLyricBinding(key, bound)));
+        menuEntries.Add(new(bound ? T("menu.unbind_lyrics") : T("menu.bind_lyrics"), true, false, bound ? file : null, () => EditLyricBinding(key, bound)));
         if (track.Online != null)
-            menuEntries.Add(new("下载", import == null && download == null, false, null, () => RequestDownload(track, false)));
+            menuEntries.Add(new(T("menu.download"), import == null && download == null, false, null, () => RequestDownload(track, false)));
         if (queued)
         {
             menuEntries.Add(new("", false, true));
             if (!pinned)
             {
-                menuEntries.Add(new("上移", index > 0, false, null, () => playback.Move(row.QueueId, -1)));
-                menuEntries.Add(new("下移", index + 1 < state.Entries.Length, false, null, () => playback.Move(row.QueueId, 1)));
+                menuEntries.Add(new(T("menu.move_up"), index > 0, false, null, () => playback.Move(row.QueueId, -1)));
+                menuEntries.Add(new(T("menu.move_down"), index + 1 < state.Entries.Length, false, null, () => playback.Move(row.QueueId, 1)));
             }
-            var removeHint = pinned ? (state.Entries.Length > 0 ? "从队列移除当前歌曲并播放下一首" : "移除最后一首并停止播放") : null;
+            var removeHint = pinned ? (state.Entries.Length > 0 ? T("menu.remove_pinned_next") : T("menu.remove_pinned_stop")) : null;
             var removeRun = menuRunId;
-            menuEntries.Add(new("移除", true, false, removeHint, () =>
+            menuEntries.Add(new(T("common.remove"), true, false, removeHint, () =>
             {
                 if (pinned) playback.RemoveCurrent(removeRun);
                 else playback.Remove(row.QueueId);
@@ -234,7 +235,7 @@ internal sealed partial class StudioWindow
         for (var i = 0; i < menuEntries.Count; i++)
             if (!menuEntries[i].Separator)
                 width = MathF.Max(width, ImGui.CalcTextSize(menuEntries[i].Label).X + padX * 2 + 16 * G);
-        menuWidth = MathF.Min(width, 240 * G);
+        menuWidth = MathF.Min(width, 280 * G);
         var height = padY * 2 + headerH + sepH;
         for (var i = 0; i < menuEntries.Count; i++)
             height += menuEntries[i].Separator ? sepH : itemH;
@@ -478,13 +479,13 @@ internal sealed partial class StudioWindow
         {
             var badge = activeZone switch
             {
-                DropZone.Player => state.External ? "跟随中" : state.Mode == PlaybackMode.Anchored ? "替换触发" : "立即播放",
+                DropZone.Player => state.External ? T("drag.following") : state.Mode == PlaybackMode.Anchored ? T("drag.replace_trigger") : T("drag.play_now"),
                 DropZone.Queue when row.List != SongList.Queue =>
-                    queueDrop is { } q && state.Count > 0 ? $"插到第 {q.Slot + 1 + q.Offset} 位" : "加入队列",
-                DropZone.Queue => "队列排序",
-                DropZone.Duplicate => "已在队列中",
-                DropZone.Center => "调整顺序",
-                _ => row.List == SongList.Online ? "拖到队列/底栏" : "拖动中",
+                    queueDrop is { } q && state.Count > 0 ? T("drag.insert_at", q.Slot + 1 + q.Offset) : T("menu.enqueue"),
+                DropZone.Queue => T("drag.reorder_queue"),
+                DropZone.Duplicate => T("menu.in_queue"),
+                DropZone.Center => T("drag.reorder_list"),
+                _ => row.List == SongList.Online ? T("drag.online_hint") : T("drag.dragging"),
             };
             var mouse = ImGui.GetMousePos();
             var (bubbleRect, bubbleRadius, alignRight) = ComputeDragBubbleRect(mouse, SongName(row.Track), badge);

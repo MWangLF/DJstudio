@@ -19,7 +19,7 @@ public sealed class LibraryFolders
         files = new HashSet<string>(singleFiles, StringComparer.OrdinalIgnoreCase);
         gd = MusicStorage.DownloadDirectory(storage, true);
         other = MusicStorage.DownloadDirectory(storage, false);
-        var groups = new List<Group> { new(All, "全部歌曲", ""), new(Singles, "单独导入", "") };
+        var groups = new List<Group> { new(All, I18n.T("folder.all"), ""), new(Singles, I18n.T("folder.singles"), "") };
         var roots = folders.Where(Path.IsPathFullyQualified).Select(Path.TrimEndingDirectorySeparator)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Where(p => !Same(p, gd) && !Same(p, other)).ToArray();
@@ -31,8 +31,8 @@ public sealed class LibraryFolders
             if (name.Length == 0 || names[name] > 1) name = path;
             groups.Add(new Group(path, name, path));
         }
-        groups.Add(new Group(Gd, "GD 音乐台下载", gd));
-        groups.Add(new Group(Other, "其他音源下载", other));
+        groups.Add(new Group(Gd, I18n.T("folder.gd_downloads"), gd));
+        groups.Add(new Group(Other, I18n.T("folder.other_downloads"), other));
         Groups = groups.ToArray();
     }
 

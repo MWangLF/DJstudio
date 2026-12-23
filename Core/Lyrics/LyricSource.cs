@@ -9,9 +9,11 @@ public sealed class LyricSource(Func<Track, CancellationToken, Task<string?>>? f
     private Track? online;
     private CancellationTokenSource? cancellation;
     private Task<TimedLyrics?>? loading;
+    private string? statusKey;
+    private string? statusArg;
     public bool Loading => loading != null;
     public TimedLyrics? Lyrics { get; private set; }
-    public string Status { get; private set; } = "";
+    public string Status => statusKey == null ? "" : statusArg == null ? I18n.T(statusKey) : I18n.T(statusKey, statusArg);
     public string? ActiveFilePath => path;
 
     public void Select(string? audio, string? binding, Track? track = null, bool force = false)
@@ -27,7 +29,8 @@ public sealed class LyricSource(Func<Track, CancellationToken, Task<string?>>? f
         online = remote;
         cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
-        Status = "正在读取歌词…";
+        statusKey = "lyric.reading";
+        statusArg = null;
         loading = Task.Run(async () =>
         {
             if (next != null)
@@ -51,17 +54,30 @@ public sealed class LyricSource(Func<Track, CancellationToken, Task<string?>>? f
         try
         {
             Lyrics = task.GetAwaiter().GetResult();
-            Status = Lyrics == null ? "未找到在线歌词，显示歌名" :
-                path == null ? "歌词 · 在线" : $"歌词 · {Path.GetFileName(path)}";
+            if (Lyrics == null)
+            {
+                statusKey = "lyric.online_not_found";
+                statusArg = null;
+            }
+            else if (path == null)
+            {
+                statusKey = "lyric.source_online";
+                statusArg = null;
+            }
+            else
+            {
+                statusKey = "lyric.source_file";
+                statusArg = Path.GetFileName(path);
+            }
         }
         catch (Exception ex)
         {
-            Status = ex switch
+            (statusKey, statusArg) = ex switch
             {
-                FileNotFoundException or DirectoryNotFoundException => "未找到 LRC，显示歌名",
-                System.Text.DecoderFallbackException => "请将歌词另存为 UTF-8，当前显示歌名",
-                InvalidDataException => ex.Message + " 当前显示歌名",
-                _ => "无法读取歌词，当前显示歌名",
+                FileNotFoundException or DirectoryNotFoundException => ("lyric.err_not_found", (string?)null),
+                System.Text.DecoderFallbackException => ("lyric.err_utf8", (string?)null),
+                InvalidDataException => ("lyric.err_invalid_fallback", ex.Message),
+                _ => ("lyric.err_read_fallback", (string?)null),
             };
         }
     }
@@ -74,7 +90,8 @@ public sealed class LyricSource(Func<Track, CancellationToken, Task<string?>>? f
         loading = null;
         path = null;
         online = null;
-        Status = "";
+        statusKey = null;
+        statusArg = null;
         Lyrics = null;
     }
 

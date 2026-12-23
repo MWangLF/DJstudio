@@ -38,7 +38,7 @@ public static class MusicStorage
     // Check each managed component before creating anything beneath it.
     internal static void EnsureFolder(string path)
     {
-        if (!Path.IsPathFullyQualified(path)) throw new IOException("请选择绝对路径。");
+        if (!Path.IsPathFullyQualified(path)) throw new IOException(I18n.T("storage.err_abs_path"));
         if (!Path.Exists(path)) Directory.CreateDirectory(path);
         CheckDirectory(path);
     }
@@ -47,6 +47,6 @@ public static class MusicStorage
     {
         if (!Path.IsPathFullyQualified(path) ||
             (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
-            throw new IOException("音乐存储目录必须是绝对路径，且不能是链接。");
+            throw new IOException(I18n.T("storage.err_local_dir"));
     }
 }

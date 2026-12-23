@@ -4,6 +4,7 @@ using Dalamud.Interface.Textures;
 using Dalamud.Interface.Textures.TextureWraps;
 using Dalamud.Plugin.Services;
 using DJstudio.Core.Sources;
+using static DJstudio.Core.I18n;
 using static DJstudio.UI.StudioStyle;
 
 namespace DJstudio.UI;
@@ -47,7 +48,7 @@ internal sealed class AlbumCover(TrackSources sources, ITextureProvider textures
         if (!ImGui.IsItemHovered()) return;
         if (current == default)
         {
-            if (lyricToggleHint) Hint("点击展开 / 收起歌词预览");
+            if (lyricToggleHint) Hint(T("cover.toggle_hint"));
             return;
         }
         BeginHint();
@@ -56,8 +57,8 @@ internal sealed class AlbumCover(TrackSources sources, ITextureProvider textures
             var scale = 200 * G / Math.Max(texture.Width, texture.Height);
             ImGui.Image(texture.Handle, new Vector2(texture.Width, texture.Height) * scale);
         }
-        else ImGui.TextUnformatted(loading == null ? "暂无封面" : "正在读取封面…");
-        ImGui.TextDisabled(lyricToggleHint ? "左键展开 / 收起歌词 · 右键重新读取" : "右键重新读取");
+        else ImGui.TextUnformatted(T(loading == null ? "cover.none" : "cover.loading"));
+        ImGui.TextDisabled(T(lyricToggleHint ? "cover.help_toggle" : "cover.help_reload"));
         EndHint();
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Right)) Reset();
     }

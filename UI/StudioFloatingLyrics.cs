@@ -6,36 +6,41 @@ using Dalamud.Interface.ManagedFontAtlas;
 using Dalamud.Interface.Windowing;
 using DJstudio.Core.Lyrics;
 using DJstudio.Core.Sources;
+using static DJstudio.Core.I18n;
 using static DJstudio.UI.StudioStyle;
 
 namespace DJstudio.UI;
 
 internal sealed partial class StudioWindow
 {
-    private readonly record struct FloatingFontOption(string Key, string Label, string? RegularPath, string? BoldPath);
+    private readonly record struct FloatingFontOption(string Key, string LabelKey, string? RegularPath, string? BoldPath);
 
     private readonly record struct FloatingFontRequest(string Key, int Size, bool Bold);
 
-    private static readonly string[] FloatingWeightLabels = ["标准", "加粗"];
-    private static readonly string[] FloatingOutlineLabels = ["无描边", "有描边"];
-    private static readonly string[] FloatingLineModeLabels = ["单行显示", "双行显示"];
-    private static readonly string[] FloatingOrientationLabels = ["横排显示", "竖排显示"];
-    private static readonly string[] FloatingHorizontalAlignLabels = ["居中", "左对齐", "右对齐"];
-    private static readonly string[] FloatingVerticalAlignLabels = ["居中", "顶对齐", "底对齐"];
+    private static string[] FloatingWeightLabels() => [T("floating.weight_regular"), T("floating.weight_bold")];
+    private static string[] FloatingOutlineLabels() => [T("floating.outline_none"), T("floating.outline_on")];
+    private static string[] FloatingLineModeLabels() => [T("floating.line_single"), T("floating.line_dual")];
+    private static string[] FloatingOrientationLabels() => [T("floating.orient_h"), T("floating.orient_v")];
+    private static string[] FloatingHorizontalAlignLabels() => [T("floating.align_center"), T("floating.align_left"), T("floating.align_right")];
+    private static string[] FloatingVerticalAlignLabels() => [T("floating.align_center"), T("floating.align_top"), T("floating.align_bottom")];
     private static readonly string[] FloatingFontSizeLabels = FloatingLyricPalette.AllowedFontSizes.Select(s => s.ToString()).ToArray();
 
     private static readonly ushort[] FloatingGlyphRanges = new FluentGlyphRangeBuilder()
         .With('\u0020', '\u024F')
+        .With('\u1100', '\u11FF')
         .With('\u2000', '\u206F')
         .With('\u2669', '\u266F')
         .With('\u3000', '\u30FF')
+        .With('\u3130', '\u318F')
         .With('\u4E00', '\u9FFF')
+        .With('\uAC00', '\uD7AF')
         .With('\uFF00', '\uFFEF')
         .Build();
 
     private IUiBuilder? floatingUiBuilder;
     private FloatingFontOption[] floatingFontOptions = [];
     private string[] floatingFontLabels = [];
+    private string floatingFontLabelsLang = "";
 
     // Ping-pong isolated font atlases: each atlas holds only 1 font (2x faster background build),
     // while activeFont stays alive and immediately scales to targetPx for zero-latency visual feedback.
@@ -63,7 +68,7 @@ internal sealed partial class StudioWindow
     {
         private readonly StudioWindow owner;
 
-        public FloatingLyricsWindow(StudioWindow owner) : base("DJstudio 悬浮歌词##DJstudioFloatingLyrics")
+        public FloatingLyricsWindow(StudioWindow owner) : base($"{T("window.floating_lyrics")}###DJstudioFloatingLyrics")
         {
             this.owner = owner;
             RespectCloseHotkey = false;
@@ -73,18 +78,28 @@ internal sealed partial class StudioWindow
             AllowBackgroundBlur = false;
         }
 
-        public override void PreDraw() => owner.PrepareFloatingLyricsWindow(this);
+        public override void PreDraw()
+        {
+            WindowName = $"{T("window.floating_lyrics")}###DJstudioFloatingLyrics";
+            owner.PrepareFloatingLyricsWindow(this);
+        }
 
         public override void PostDraw() => owner.PostDrawFloatingLyricsWindow();
 
         public override void Draw() => owner.DrawFloatingLyricsInteractiveWindow();
     }
 
+    private void RefreshFloatingFontLabels()
+    {
+        floatingFontLabels = floatingFontOptions.Select(o => T(o.LabelKey)).ToArray();
+        floatingFontLabelsLang = CurrentLanguage;
+    }
+
     private void InitFloatingLyrics(IUiBuilder uiBuilder)
     {
         floatingUiBuilder = uiBuilder;
         floatingFontOptions = DiscoverFloatingFontOptions();
-        floatingFontLabels = floatingFontOptions.Select(o => o.Label).ToArray();
+        RefreshFloatingFontLabels();
         if (!floatingFontOptions.Any(o => string.Equals(o.Key, config.FloatingLyricsFont, StringComparison.OrdinalIgnoreCase)))
             config.FloatingLyricsFont = floatingFontOptions[0].Key;
         config.FloatingLyricsFontSize = FloatingLyricPalette.ClampFontSize(config.FloatingLyricsFontSize);
@@ -129,22 +144,26 @@ internal sealed partial class StudioWindow
             return File.Exists(full) ? full : null;
         }
 
-        void TryAdd(string key, string label, string regularFile, string? boldFile = null)
+        void TryAdd(string key, string labelKey, string regularFile, string? boldFile = null, string? altRegularFile = null)
         {
-            var reg = Find(regularFile);
+            var reg = Find(regularFile) ?? (altRegularFile != null ? Find(altRegularFile) : null);
             if (reg == null) return;
             var bold = boldFile != null ? Find(boldFile) : null;
-            list.Add(new(key, label, reg, bold));
+            list.Add(new(key, labelKey, reg, bold));
         }
 
-        TryAdd("msyh", "微软雅黑", "msyh.ttc", "msyhbd.ttc");
-        TryAdd("deng", "等线", "Deng.ttf", "Dengb.ttf");
-        TryAdd("simhei", "黑体", "simhei.ttf");
-        TryAdd("simkai", "楷体", "simkai.ttf");
-        TryAdd("simsun", "宋体", "simsun.ttc");
-        TryAdd("simfang", "仿宋", "simfang.ttf");
-        TryAdd("msjh", "微软正黑体", "msjh.ttc", "msjhbd.ttc");
-        list.Add(new("default", "游戏默认字体", null, null));
+        TryAdd("msyh", "floating.font_msyh", "msyh.ttc", "msyhbd.ttc");
+        TryAdd("deng", "floating.font_deng", "Deng.ttf", "Dengb.ttf");
+        TryAdd("simhei", "floating.font_simhei", "simhei.ttf");
+        TryAdd("simkai", "floating.font_simkai", "simkai.ttf");
+        TryAdd("simsun", "floating.font_simsun", "simsun.ttc");
+        TryAdd("simfang", "floating.font_simfang", "simfang.ttf");
+        TryAdd("msjh", "floating.font_msjh", "msjh.ttc", "msjhbd.ttc");
+        TryAdd("yugothic", "floating.font_yugothic", "YuGothM.ttc", "YuGothB.ttc", "YuGothR.ttc");
+        TryAdd("meiryo", "floating.font_meiryo", "meiryo.ttc", "meiryob.ttc");
+        TryAdd("malgun", "floating.font_malgun", "malgun.ttf", "malgunbd.ttf");
+        TryAdd("segoe", "floating.font_segoe", "segoeui.ttf", "segoeuib.ttf");
+        list.Add(new("default", "floating.font_default", null, null));
         return list.ToArray();
     }
 
@@ -155,7 +174,7 @@ internal sealed partial class StudioWindow
                 return floatingFontOptions[i];
         return floatingFontOptions.Length > 0
             ? floatingFontOptions[0]
-            : new("default", "游戏默认字体", null, null);
+            : new("default", "floating.font_default", null, null);
     }
 
     private void UpdateFloatingLyricsFont()
@@ -467,7 +486,7 @@ internal sealed partial class StudioWindow
         draw.AddRect(pos, pos + size, ImGui.GetColorU32(WithAlpha(border, border.W * alpha)), 5 * G);
         Icon(draw, hov ? FontAwesomeIcon.Unlock : FontAwesomeIcon.Lock,
             pos + size * 0.5f, WithAlpha(hov ? Highlight : Ink, alpha));
-        Hint("点击解锁悬浮歌词");
+        Hint(T("floating.unlock_hint"));
 
         if (clicked)
             SetFloatingLyricsLocked(false);
@@ -591,32 +610,32 @@ internal sealed partial class StudioWindow
             return pressed;
         }
 
-        if (ToolBtn("lock", FontAwesomeIcon.Lock, "锁定悬浮歌词（点击穿透，可在「歌词称号」页或输入 /djstudio unlock 解锁）"))
+        if (ToolBtn("lock", FontAwesomeIcon.Lock, T("floating.btn_lock")))
             SetFloatingLyricsLocked(true);
 
-        if (ToolBtn("top", FontAwesomeIcon.Thumbtack, config.FloatingLyricsAlwaysOnTop ? "已启用总在最前（点击取消）" : "启用悬浮歌词总在最前",
+        if (ToolBtn("top", FontAwesomeIcon.Thumbtack, T(config.FloatingLyricsAlwaysOnTop ? "floating.btn_top_on" : "floating.btn_top_off"),
             active: config.FloatingLyricsAlwaysOnTop))
         {
             config.FloatingLyricsAlwaysOnTop = !config.FloatingLyricsAlwaysOnTop;
             Save();
         }
 
-        if (ToolBtn("smaller", FontAwesomeIcon.Minus, $"减小字号（当前 {config.FloatingLyricsFontSize}）"))
+        if (ToolBtn("smaller", FontAwesomeIcon.Minus, T("floating.btn_smaller", config.FloatingLyricsFontSize)))
         {
             var next = FloatingLyricPalette.StepFontSize(config.FloatingLyricsFontSize, -1);
             if (next != config.FloatingLyricsFontSize) { config.FloatingLyricsFontSize = next; Save(); }
         }
 
-        if (ToolBtn("larger", FontAwesomeIcon.Plus, $"增大字号（当前 {config.FloatingLyricsFontSize}）"))
+        if (ToolBtn("larger", FontAwesomeIcon.Plus, T("floating.btn_larger", config.FloatingLyricsFontSize)))
         {
             var next = FloatingLyricPalette.StepFontSize(config.FloatingLyricsFontSize, +1);
             if (next != config.FloatingLyricsFontSize) { config.FloatingLyricsFontSize = next; Save(); }
         }
 
-        if (ToolBtn("settings", FontAwesomeIcon.Cog, "打开悬浮歌词设置"))
+        if (ToolBtn("settings", FontAwesomeIcon.Cog, T("floating.btn_settings")))
             OpenFloatingLyricsSettings();
 
-        if (ToolBtn("close", FontAwesomeIcon.Times, "关闭悬浮歌词"))
+        if (ToolBtn("close", FontAwesomeIcon.Times, T("floating.btn_close")))
             ToggleFloatingLyrics();
     }
 
@@ -858,13 +877,14 @@ internal sealed partial class StudioWindow
 
     private void DrawFloatingLyricsSettings()
     {
+        if (floatingFontLabelsLang != CurrentLanguage) RefreshFloatingFontLabels();
         floatingFontNeededThisFrame = true;
         var availW = MathF.Max(220f * G, ImGui.GetContentRegionAvail().X);
         var gap = 8 * G;
 
         // Row 1: Top toggle checkboxes (enable, always on top, lock).
         var enabled = config.FloatingLyricsEnabled;
-        if (ImGui.Checkbox("启用悬浮歌词", ref enabled))
+        if (ImGui.Checkbox($"{T("floating.chk_enable")}##flt_enable", ref enabled))
         {
             config.FloatingLyricsEnabled = enabled;
             FloatingLyrics.IsOpen = enabled && !config.FloatingLyricsLocked;
@@ -873,17 +893,17 @@ internal sealed partial class StudioWindow
         }
         ImGui.SameLine(0, 14 * G);
         var topMost = config.FloatingLyricsAlwaysOnTop;
-        if (ImGui.Checkbox("启用歌词总在最前", ref topMost))
+        if (ImGui.Checkbox($"{T("floating.chk_top")}##flt_top", ref topMost))
         {
             config.FloatingLyricsAlwaysOnTop = topMost;
             Save();
         }
-        Hint("使悬浮歌词始终显示在游戏与其他插件窗口最前方。");
+        Hint(T("floating.chk_top_hint"));
         ImGui.SameLine(0, 14 * G);
         var locked = config.FloatingLyricsLocked;
-        if (ImGui.Checkbox("锁定悬浮歌词", ref locked))
+        if (ImGui.Checkbox($"{T("floating.chk_lock")}##flt_lock", ref locked))
             SetFloatingLyricsLocked(locked);
-        Hint("锁定后隐藏悬浮框与悬停工具栏并点击穿透，不干扰游戏操作；可随时在此取消勾选或输入 /djstudio unlock 解锁。");
+        Hint(T("floating.chk_lock_hint"));
 
         ImGui.Spacing();
 
@@ -910,22 +930,22 @@ internal sealed partial class StudioWindow
             if (Combo(id, ref idx, items, colW)) onChanged(idx);
         }
 
-        DrawLabeledCombo(0, col4W, "字体", "##flt_font", ref fontIdx, floatingFontLabels, i =>
+        DrawLabeledCombo(0, col4W, T("floating.lbl_font"), "##flt_font", ref fontIdx, floatingFontLabels, i =>
         {
             config.FloatingLyricsFont = floatingFontOptions[i].Key;
             Save();
         });
-        DrawLabeledCombo(1, col4W, "字号", "##flt_size", ref sizeIdx, FloatingFontSizeLabels, i =>
+        DrawLabeledCombo(1, col4W, T("floating.lbl_size"), "##flt_size", ref sizeIdx, FloatingFontSizeLabels, i =>
         {
             config.FloatingLyricsFontSize = FloatingLyricPalette.AllowedFontSizes[i];
             Save();
         });
-        DrawLabeledCombo(2, col4W, "字粗", "##flt_weight", ref weightIdx, FloatingWeightLabels, i =>
+        DrawLabeledCombo(2, col4W, T("floating.lbl_weight"), "##flt_weight", ref weightIdx, FloatingWeightLabels(), i =>
         {
             config.FloatingLyricsWeight = (FloatingLyricWeight)i;
             Save();
         });
-        DrawLabeledCombo(3, col4W, "描边", "##flt_outline", ref outlineIdx, FloatingOutlineLabels, i =>
+        DrawLabeledCombo(3, col4W, T("floating.lbl_outline"), "##flt_outline", ref outlineIdx, FloatingOutlineLabels(), i =>
         {
             config.FloatingLyricsOutline = (FloatingLyricOutline)i;
             Save();
@@ -934,17 +954,17 @@ internal sealed partial class StudioWindow
         ImGui.SetCursorPos(new Vector2(row2Start.X, row2Start.Y + ImGui.GetTextLineHeightWithSpacing() + ImGui.GetFrameHeight() + 8 * G));
 
         // Row 3: 调整排版样式 (单/双行, 横/竖排, 对齐).
-        ImGui.TextDisabled("调整排版样式");
+        ImGui.TextDisabled(T("floating.lbl_layout"));
         var col3W = MathF.Max(82 * G, MathF.Floor((availW - gap * 2f) / 3f));
         var lineModeIdx = (int)config.FloatingLyricsLineMode;
-        if (Combo("##flt_linemode", ref lineModeIdx, FloatingLineModeLabels, col3W))
+        if (Combo("##flt_linemode", ref lineModeIdx, FloatingLineModeLabels(), col3W))
         {
             config.FloatingLyricsLineMode = (FloatingLyricLineMode)lineModeIdx;
             Save();
         }
         ImGui.SameLine(0, gap);
         var orientIdx = (int)config.FloatingLyricsOrientation;
-        if (Combo("##flt_orient", ref orientIdx, FloatingOrientationLabels, col3W))
+        if (Combo("##flt_orient", ref orientIdx, FloatingOrientationLabels(), col3W))
         {
             var nextOrient = (FloatingLyricOrientation)orientIdx;
             if (nextOrient != config.FloatingLyricsOrientation)
@@ -959,8 +979,8 @@ internal sealed partial class StudioWindow
         ImGui.SameLine(0, gap);
         var alignIdx = (int)config.FloatingLyricsAlignment;
         var alignLabels = config.FloatingLyricsOrientation == FloatingLyricOrientation.Vertical
-            ? FloatingVerticalAlignLabels
-            : FloatingHorizontalAlignLabels;
+            ? FloatingVerticalAlignLabels()
+            : FloatingHorizontalAlignLabels();
         if (Combo("##flt_align", ref alignIdx, alignLabels, col3W))
         {
             config.FloatingLyricsAlignment = (FloatingLyricAlignment)alignIdx;
@@ -970,9 +990,9 @@ internal sealed partial class StudioWindow
         ImGui.Spacing();
 
         // Row 4: 更改配色方案 (预设下拉 + 已播放色块 + 未播放色块).
-        ImGui.TextDisabled("更改配色方案");
+        ImGui.TextDisabled(T("floating.lbl_colors"));
         var presetIdx = (int)config.FloatingLyricsColorPreset;
-        if (Combo("##flt_preset", ref presetIdx, FloatingLyricPalette.PresetNames, col3W))
+        if (Combo("##flt_preset", ref presetIdx, FloatingLyricPalette.PresetNames(), col3W))
         {
             var preset = (FloatingLyricColorPreset)presetIdx;
             config.FloatingLyricsColorPreset = preset;
@@ -986,7 +1006,7 @@ internal sealed partial class StudioWindow
         }
         ImGui.SameLine(0, gap);
         var playedColor = FloatingLyricPalette.ToVector4(config.FloatingLyricsPlayedRgba);
-        if (DrawColorSwatchButton("已播放", "##flt_col_played", ref playedColor, col3W))
+        if (DrawColorSwatchButton(T("floating.col_played"), "##flt_col_played", ref playedColor, col3W))
         {
             config.FloatingLyricsPlayedRgba = FloatingLyricPalette.FromVector4(WithAlpha(playedColor, 1f));
             config.FloatingLyricsColorPreset = FloatingLyricColorPreset.Custom;
@@ -994,7 +1014,7 @@ internal sealed partial class StudioWindow
         }
         ImGui.SameLine(0, gap);
         var unplayedColor = FloatingLyricPalette.ToVector4(config.FloatingLyricsUnplayedRgba);
-        if (DrawColorSwatchButton("未播放", "##flt_col_unplayed", ref unplayedColor, col3W))
+        if (DrawColorSwatchButton(T("floating.col_unplayed"), "##flt_col_unplayed", ref unplayedColor, col3W))
         {
             config.FloatingLyricsUnplayedRgba = FloatingLyricPalette.FromVector4(WithAlpha(unplayedColor, 1f));
             config.FloatingLyricsColorPreset = FloatingLyricColorPreset.Custom;
@@ -1011,17 +1031,17 @@ internal sealed partial class StudioWindow
         dl.AddRectFilled(previewMin, previewMax, ImGui.GetColorU32(Panel), CardRadius);
         dl.AddRect(previewMin, previewMax, ImGui.GetColorU32(Edge), CardRadius);
         var sampleLines = new FloatingLyricLines(
-            "DJstudio 悬浮歌词",
-            config.FloatingLyricsLineMode == FloatingLyricLineMode.DualLine ? "跟随当前播放曲目实时同步" : "",
+            T("floating.idle_title"),
+            config.FloatingLyricsLineMode == FloatingLyricLineMode.DualLine ? T("floating.idle_sub_locked") : "",
             0.52f, 0, HasSyncedLyrics: true);
         DrawFloatingLyricsContent(dl, new RectF(previewMin + new Vector2(12 * G, 8 * G), previewMax - new Vector2(12 * G, 8 * G)), sampleLines, 1f);
         ImGui.Dummy(new Vector2(availW, previewH));
 
-        if (ImGui.SmallButton("重置悬浮位置"))
+        if (ImGui.SmallButton($"{T("floating.reset_pos")}##flt_reset_pos"))
             ResetFloatingLyricsPosition();
-        Hint("将悬浮歌词窗口恢复到屏幕默认位置与尺寸。");
+        Hint(T("floating.reset_pos_hint"));
         ImGui.SameLine();
-        ImGui.TextDisabled("支持命令：/djstudio lyrics（开关）、/djstudio lock / unlock（锁定/解锁）");
+        ImGui.TextDisabled(T("floating.cmd_hint"));
     }
 
     private static bool DrawColorSwatchButton(string label, string id, ref Vector4 color, float width)

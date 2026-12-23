@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using DJstudio.Audio;
+using DJstudio.Core;
 using DJstudio.Core.Audio;
 using DJstudio.Core.Playback;
 using DJstudio.Penumbra;
@@ -80,8 +81,9 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
         if (disposed) next.Dispose();
         return next;
     }
+    private string? statusKey;
     internal MusicTimeline? Current { get; private set; }
-    internal string? Status { get; private set; }
+    internal string? Status => statusKey != null ? I18n.T(statusKey) : null;
 
     internal void Update(IFramework framework)
     {
@@ -92,7 +94,7 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
         catch (Exception ex)
         {
             Clear();
-            Status = "暂时无法读取游戏声音";
+            statusKey = "charmusic.unavail";
             if (Environment.TickCount64 >= nextWarning)
             {
                 log.Warning(ex, "无法读取角色音乐时间轴");
@@ -135,7 +137,7 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
         var entries = manager->SoundDataPool->Entries;
         var published = replacement.LastPublished;
         var frame = new MusicFrame();
-        Status = null;
+        statusKey = null;
         for (var i = 0; i < Math.Min(entries.Length, voices.Length); i++)
         {
             ref var sound = ref entries[i];
@@ -185,7 +187,7 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
             }
             if (!voice.Metadata.IsCompletedSuccessfully)
             {
-                Status = "正在读取角色音乐…";
+                statusKey = "charmusic.reading";
                 continue;
             }
             var (timing, cue) = voice.Metadata.Result;
@@ -197,7 +199,7 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
         watch?.Sample(replacement.LastPublished, player.ObjectIndex, ((Character*)player.Address)->EmoteController.EmoteId);
         Current = frame.Current;
         if (frame.Ambiguous)
-            Status = "有多条角色音乐同时播放，无法确定主音轨";
+            statusKey = "charmusic.ambiguous";
     }
 
     private async Task<Metadata> InspectAsync(Voice voice, ushort[] timelines, CancellationToken token)
@@ -249,7 +251,7 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
         for (var i = 0; i < voices.Length; i++)
             Release(i);
         Current = null;
-        Status = null;
+        statusKey = null;
     }
 
     public void Dispose()

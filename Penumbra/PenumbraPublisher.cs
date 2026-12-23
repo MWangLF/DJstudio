@@ -1,11 +1,15 @@
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using DJstudio.Core;
 using DJstudio.Core.Mods;
 
 namespace DJstudio.Penumbra;
 
-public sealed record CollectionChoice(Guid Id, string Name, bool IndividualSet);
+public sealed record CollectionChoice(Guid Id, string Name, bool IndividualSet, string? NameKey = null)
+{
+    public string DisplayName => NameKey != null ? I18n.T(NameKey) : Name;
+}
 
 public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, IFramework framework, IObjectTable objects)
 {
@@ -23,9 +27,9 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
     {
         ipc.CheckVersion();
         if (objects.LocalPlayer is not { } player)
-            return new CollectionChoice(Guid.Empty, "请先登录角色", false);
+            return new CollectionChoice(Guid.Empty, I18n.T("penumbra.login_first"), false, "penumbra.login_first");
         var (valid, individual, collection) = ipc.ForObject(player.ObjectIndex);
-        return valid ? new(collection.Id, collection.Name, individual) : new(Guid.Empty, "角色尚未就绪", false);
+        return valid ? new(collection.Id, collection.Name, individual) : new(Guid.Empty, I18n.T("penumbra.char_not_ready"), false, "penumbra.char_not_ready");
     }, token);
 
     public Task<string?> ResolvePathAsync(string gamePath, CancellationToken token)
@@ -87,7 +91,7 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
         if (timelinePath is not null)
             PenumbraModFiles.ValidateTimelinePath(timelinePath);
         if ((timelinePath is null) != (timelineBytes is null))
-            throw new ArgumentException("自定义时间轴路径与内容必须同时提供。");
+            throw new ArgumentException(I18n.T("penumbra.err_timeline_pair"));
 
         await operation.WaitAsync(token).ConfigureAwait(false);
         try
@@ -105,7 +109,7 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
             {
                 ValidateContext(context, publishing: true);
                 if (ipc.Registered(files.DirectoryName) != registered)
-                    throw new InvalidOperationException("Penumbra 模组登记状态在转换期间发生变化。");
+                    throw new InvalidOperationException(I18n.T("penumbra.err_reg_changed"));
                 if (registered)
                 {
                     ipc.AssertNoTemporarySettings(context.Collection, files.DirectoryName);
@@ -126,7 +130,7 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
                     ValidateContext(context, publishing: true);
                     if (ipc.Registered(files.DirectoryName) != registered ||
                         (registered && ipc.ReadSetting(context.Collection, files.DirectoryName, ownOnly: true) != previous))
-                        throw new InvalidOperationException("Penumbra 模组状态在发布期间发生变化。");
+                        throw new InvalidOperationException(I18n.T("penumbra.err_state_changed"));
                     loadAttempted = true;
                     ipc.Load(files.DirectoryName, registered);
                     ipc.AssertNoTemporarySettings(context.Collection, files.DirectoryName);
@@ -136,16 +140,16 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
                     EnsurePriorityWins(context, files.DirectoryName, registered, previous, asset, timelineAsset);
                     ipc.AssertOtherCollectionsDisabled(context.Collection, files.DirectoryName);
                     if (!SamePath(ipc.Resolve(gamePath, context.ObjectIndex), asset.FullPath))
-                        throw new InvalidOperationException("Penumbra 未将该动作资源解析到新 SCD（可能存在更高优先级的临时覆盖）。");
+                        throw new InvalidOperationException(I18n.T("penumbra.err_scd_not_resolved"));
                     if (timelineAsset is not null &&
                         !SamePath(ipc.Resolve(timelineAsset.GamePath, context.ObjectIndex), timelineAsset.FullPath))
-                        throw new InvalidOperationException("Penumbra 未将该动作时间轴解析到新 TMB（可能存在更高优先级的临时覆盖）。");
+                        throw new InvalidOperationException(I18n.T("penumbra.err_tmb_not_resolved"));
                     if (baseline.Mapping is { } old && old.GamePath != gamePath &&
                         SamePath(ipc.Resolve(old.GamePath, context.ObjectIndex), old.FullPath))
-                        throw new InvalidOperationException("Penumbra 仍在使用上一个动作的替换。");
+                        throw new InvalidOperationException(I18n.T("penumbra.err_prev_scd"));
                     if (baseline.Timeline is { } oldTimeline && oldTimeline.GamePath != timelineAsset?.GamePath &&
                         SamePath(ipc.Resolve(oldTimeline.GamePath, context.ObjectIndex), oldTimeline.FullPath))
-                        throw new InvalidOperationException("Penumbra 仍在使用上一个动作的时间轴替换。");
+                        throw new InvalidOperationException(I18n.T("penumbra.err_prev_tmb"));
                     return true;
                 }, token).ConfigureAwait(false);
                 files.PruneUnusedAssets(candidate);
@@ -163,7 +167,7 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
                             ipc.CheckVersion();
                             ipc.CheckPublishingEndpoints();
                             if (!SamePath(ipc.Root, context.Root))
-                                throw new InvalidOperationException("Penumbra 根目录已改变，无法恢复运行时状态。");
+                                throw new InvalidOperationException(I18n.T("penumbra.err_root_changed"));
                             var present = ipc.Registered(files.DirectoryName);
                             if (present || registered)
                                 ipc.Load(files.DirectoryName, present);
@@ -175,7 +179,7 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
                 }
                 catch (Exception rollbackError)
                 {
-                    throw new InvalidOperationException($"发布失败：{publishError.Message}。回退未确认：{rollbackError.Message}",
+                    throw new InvalidOperationException(I18n.T("penumbra.err_publish_rollback", publishError.Message, rollbackError.Message),
                         new AggregateException(publishError, rollbackError));
                 }
                 throw;
@@ -212,7 +216,7 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
                 var files = captured.OpenFiles();
                 var resolved = ipc.Resolve(gamePath, captured.ObjectIndex);
                 if (!files.OwnsPath(resolved))
-                    throw new InvalidOperationException("重绘前检测到该 SCD 已不再指向 DJstudio 模组。");
+                    throw new InvalidOperationException(I18n.T("penumbra.err_scd_unlinked_before"));
                 ipc.SubscribeRedrawn(OnRedrawn);
                 try
                 {
@@ -236,7 +240,7 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
                 }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested)
                 {
-                    throw new TimeoutException("等待 Penumbra 重绘当前角色超时，已取消触发动作。");
+                    throw new TimeoutException(I18n.T("penumbra.err_redraw_timeout"));
                 }
             }
             finally
@@ -249,7 +253,7 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
                 ValidateContext(context, publishing: true);
                 var files = context.OpenFiles();
                 if (!files.OwnsPath(ipc.Resolve(gamePath, context.ObjectIndex)))
-                    throw new InvalidOperationException("重绘完成后检测到该 SCD 已不再指向 DJstudio 模组。");
+                    throw new InvalidOperationException(I18n.T("penumbra.err_scd_unlinked_after"));
                 return true;
             }, token).ConfigureAwait(false);
 
@@ -280,7 +284,7 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
                 if (ipc.ReadSetting(context.Collection, files.DirectoryName) is { Enabled: true } ||
                     (mapping is not null && SamePath(ipc.Resolve(mapping.GamePath, context.ObjectIndex), mapping.FullPath)) ||
                     (timeline is not null && SamePath(ipc.Resolve(timeline.GamePath, context.ObjectIndex), timeline.FullPath)))
-                    throw new InvalidOperationException("无法确认 Penumbra 已停止解析 DJstudio 音效替换。");
+                    throw new InvalidOperationException(I18n.T("penumbra.err_disable_unconfirmed"));
                 return true;
             }, token).ConfigureAwait(false);
         }
@@ -323,25 +327,25 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
         ipc.CheckVersion();
         ipc.CheckPublishingEndpoints();
         if (publishing && !ipc.GloballyEnabled)
-            throw new InvalidOperationException("Penumbra 当前已全局禁用。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_disabled"));
         if (objects.LocalPlayer is not { } player)
-            throw new InvalidOperationException("请先登录角色。");
+            throw new InvalidOperationException(I18n.T("anchored.err_login"));
         if (expectedActor is { } actor &&
             (player.GameObjectId != actor.ObjectId || player.ObjectIndex != actor.ObjectIndex || player.Address != actor.Address))
-            throw new InvalidOperationException("当前角色状态已变化，已中止本次替换。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_char_changed"));
         var (valid, _, choice) = ipc.ForObject(player.ObjectIndex);
         if (!valid || expectedCollection == Guid.Empty || choice.Id != expectedCollection)
-            throw new InvalidOperationException("当前角色的 collection 已变化，请刷新后重新选定。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_collection_changed"));
         var root = ipc.Root;
         if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root))
-            throw new InvalidOperationException("请先在 Penumbra 中设置模组根目录。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_need_root"));
         return new(choice.Id, root, player.Name.TextValue, player.HomeWorld.RowId, player.GameObjectId, player.ObjectIndex, player.Address);
     }
 
     private void ValidateContext(Context captured, bool publishing)
     {
         if (GetContext(captured.Collection, (captured.ObjectId, captured.ObjectIndex, captured.Address), publishing) != captured)
-            throw new InvalidOperationException("当前角色或 Penumbra 模组根目录在操作期间发生变化。");
+            throw new InvalidOperationException(I18n.T("penumbra.err_char_or_root_changed"));
     }
 
     private Task<T> OnFramework<T>(Func<T> action, CancellationToken token) => framework.RunOnFrameworkThread(() =>
@@ -352,9 +356,9 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
         {
             var cause = ex.GetBaseException();
             var detail = cause is ArgumentOutOfRangeException { ParamName: "index" }
-                ? "配置集或模组索引越界，请在 Penumbra 中重新扫描模组后重试。"
+                ? I18n.T("penumbra.err_index_oob")
                 : cause.Message;
-            throw new InvalidOperationException($"Penumbra 调用失败：{detail}", ex);
+            throw new InvalidOperationException(I18n.T("penumbra.err_call_failed", detail), ex);
         }
     });
 

@@ -8,7 +8,7 @@ public sealed record OnlineSource
     public const string BuiltInId = "gd";
     public const string GdInternationalSite = "https://music.gdstudio.xyz/";
     public const string GdDeveloperApi = "https://music-api.gdstudio.xyz/api.php";
-    public static OnlineSource BuiltIn => new() { Id = BuiltInId, Name = "GD音乐台（国际版）", Endpoint = GdInternationalSite };
+    public static OnlineSource BuiltIn => new() { Id = BuiltInId, Name = I18n.T("source.builtin_name"), Endpoint = GdInternationalSite };
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "";
     public bool Enabled { get; set; } = true;
@@ -33,49 +33,49 @@ public sealed record OnlineSource
     public void Validate()
     {
         if (string.IsNullOrWhiteSpace(Name) || Name.Contains("##") || Name.Any(char.IsControl))
-            throw new ArgumentException("请填写音源名称，不能包含连续的 # 或控制字符。");
+            throw new ArgumentException(I18n.T("source.err_name"));
         if (GdCompatible)
         {
             if (string.IsNullOrWhiteSpace(Platform))
-                throw new ArgumentException("请填写平台代码，如 netease。");
+                throw new ArgumentException(I18n.T("source.err_platform"));
             CheckTemplate(Endpoint, []);
             return;
         }
         CheckTemplate(SearchUrl, ["query", "source", "count", "page", "br"]);
         if (!SearchUrl.Contains("{query}", StringComparison.Ordinal))
-            throw new ArgumentException("搜索地址需要包含 {query}。");
+            throw new ArgumentException(I18n.T("source.err_search_query"));
         if (string.IsNullOrWhiteSpace(IdPath) || string.IsNullOrWhiteSpace(TitlePath))
-            throw new ArgumentException("请填写曲目 ID 和歌名字段路径。");
+            throw new ArgumentException(I18n.T("source.err_id_title"));
         if (AudioUrl.Length > 0)
         {
             CheckTemplate(AudioUrl, ["source", "id", "br"]);
             if (!AudioUrl.Contains("{id}", StringComparison.Ordinal))
-                throw new ArgumentException("播放解析地址需要包含 {id}。");
+                throw new ArgumentException(I18n.T("source.err_audio_id"));
         }
         else if (string.IsNullOrWhiteSpace(DirectUrlPath))
-            throw new ArgumentException("请填写播放解析地址或搜索结果中的音频直链字段。");
+            throw new ArgumentException(I18n.T("source.err_audio_or_direct"));
         if (LyricsUrl.Length > 0)
         {
             CheckTemplate(LyricsUrl, ["source", "id", "lyricId"]);
             if (!LyricsUrl.Contains("{id}", StringComparison.Ordinal) && !LyricsUrl.Contains("{lyricId}", StringComparison.Ordinal))
-                throw new ArgumentException("歌词地址需要包含 {lyricId} 或 {id}。");
+                throw new ArgumentException(I18n.T("source.err_lyrics_id"));
         }
     }
 
     private static void CheckTemplate(string template, string[] allowed)
     {
         if (template.Length is 0 or > 4096 || template.Contains('#') || template.Contains('\\') || template.Any(char.IsWhiteSpace))
-            throw new ArgumentException("接口地址不能为空或包含空格、反斜杠、#。");
+            throw new ArgumentException(I18n.T("source.err_url_chars"));
         var start = template.IndexOf("://", StringComparison.Ordinal);
         var path = start < 0 ? -1 : template.IndexOfAny(['/', '?'], start + 3);
         var example = Regex.Replace(template, @"\{([a-zA-Z]+)\}", m =>
         {
             if (path < 0 || m.Index < path || !allowed.Contains(m.Groups[1].Value))
-                throw new ArgumentException("占位符只能用于对应接口的路径或查询参数。");
+                throw new ArgumentException(I18n.T("source.err_placeholders"));
             return "sample";
         });
         if (example.Contains('{') || example.Contains('}') || !Uri.TryCreate(example, UriKind.Absolute, out var uri))
-            throw new ArgumentException("请检查接口地址和占位符。");
+            throw new ArgumentException(I18n.T("source.err_url_generic"));
         MusicHttp.Validate(uri);
     }
 

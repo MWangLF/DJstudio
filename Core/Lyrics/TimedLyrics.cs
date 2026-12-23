@@ -54,11 +54,11 @@ public sealed partial class TimedLyrics
                 if (!entries.TryGetValue(time, out var previous) || previous.Length == 0)
                     entries[time] = words;
                 if (entries.Count > 20_000)
-                    throw new InvalidDataException("歌词时间标签过多。");
+                    throw new InvalidDataException(I18n.T("lyric.err_too_many_tags"));
             }
         }
         if (!entries.Values.Any(s => s.Length > 0))
-            throw new InvalidDataException("没有可用的 LRC 时间戳歌词。");
+            throw new InvalidDataException(I18n.T("lyric.err_no_timed_lines"));
         return new(entries.OrderBy(x => x.Key).Select(x => new Line(x.Key, x.Value)).ToArray(), offset);
     }
 
@@ -113,10 +113,10 @@ public sealed partial class TimedLyrics
     public static async Task<TimedLyrics> LoadAsync(string path, CancellationToken token)
     {
         if (!path.EndsWith(".lrc", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("请选择 .lrc 歌词文件。");
+            throw new InvalidDataException(I18n.T("lyric.err_need_lrc"));
         await using var file = File.OpenRead(path);
         if (file.Length > 1024 * 1024)
-            throw new InvalidDataException("歌词文件超过 1 MiB。");
+            throw new InvalidDataException(I18n.T("lyric.err_file_too_large"));
         var bytes = new byte[file.Length];
         await file.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();

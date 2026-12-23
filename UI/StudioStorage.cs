@@ -1,7 +1,9 @@
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
+using DJstudio.Core;
 using DJstudio.Core.Sources;
+using static DJstudio.Core.I18n;
 using static DJstudio.UI.StudioStyle;
 
 namespace DJstudio.UI;
@@ -10,6 +12,7 @@ internal sealed partial class StudioWindow
 {
     private LibraryFolders libraryFolders = null!;
     private string[] folderNames = [];
+    private string folderNamesLang = "";
     private int folderIndex;
     private bool resetLibraryScroll;
     private bool revealSelection;
@@ -25,12 +28,13 @@ internal sealed partial class StudioWindow
     private CancellationTokenSource? downloadCancel;
     private Track? downloaded;
     private string downloadGroup = LibraryFolders.Gd;
-    private string downloadStatus = "";
+    private LocalizedText downloadStatus;
 
     private void RebuildFolderChoices(string key)
     {
         libraryFolders = new LibraryFolders(config.MusicFolders, config.MusicFiles, config.MusicCacheFolder);
         folderNames = libraryFolders.Groups.Select(g => ImGuiLabel(g.Name)).ToArray();
+        folderNamesLang = CurrentLanguage;
         folderIndex = libraryFolders.IndexOf(key);
         config.MusicFolderView = libraryFolders.Groups[folderIndex].Key;
     }
@@ -60,38 +64,39 @@ internal sealed partial class StudioWindow
 
     private void DrawFolderFilter()
     {
+        if (folderNamesLang != CurrentLanguage) RebuildFolderChoices(config.MusicFolderView);
         var width = ImGui.GetContentRegionAvail().X;
-        if (Combo("##曲库目录", ref folderIndex, folderNames, width * .40f)) SelectFolder(libraryFolders.Groups[folderIndex].Key);
+        if (Combo("##library_folder", ref folderIndex, folderNames, width * .40f)) SelectFolder(libraryFolders.Groups[folderIndex].Key);
         var group = libraryFolders.Groups[folderIndex];
         Hint(group.Directory.Length > 0 ? group.Directory : group.Name);
         ImGui.SameLine();
         ImGui.SetNextItemWidth(-ImGui.GetFrameHeight() - ImGui.GetStyle().ItemSpacing.X);
-        if (ImGui.InputTextWithHint("##trackSearch", "搜索歌名或路径", ref filter, 512)) RefreshTracks();
+        if (ImGui.InputTextWithHint("##trackSearch", T("library.search_hint"), ref filter, 512)) RefreshTracks();
         ImGui.SameLine();
-        if (IconButton("重新扫描", FontAwesomeIcon.SyncAlt, "刷新曲库与下载目录", ImGui.GetFrameHeight() / G,
+        if (IconButton("rescan_lib", FontAwesomeIcon.SyncAlt, T("library.rescan_tip"), ImGui.GetFrameHeight() / G,
             enabled: import == null && download == null)) ReloadLibrary();
     }
 
     private void DrawEmptyFolder()
     {
         if (import != null) return;
-        if (filter.Length > 0) ImGui.TextDisabled("当前文件夹没有匹配的曲目。");
+        if (filter.Length > 0) ImGui.TextDisabled(T("library.no_match"));
         else if (libraryFolders.Groups[folderIndex].Key is LibraryFolders.Gd or LibraryFolders.Other)
         {
             if (config.MusicCacheFolder.Length == 0)
             {
-                if (ImGui.Button("选择 DJstudio 文件夹")) PickStorage();
+                if (ImGui.Button($"{T("storage.select_folder")}##pick_storage_empty")) PickStorage();
             }
-            else ImGui.TextDisabled("暂无已下载的歌曲。");
+            else ImGui.TextDisabled(T("library.no_downloads"));
         }
-        else ImGui.TextDisabled("导入文件或扫描文件夹，将在曲库中分别显示。");
+        else ImGui.TextDisabled(T("library.empty_tip"));
     }
 
     private void PickStorage()
     {
         if (pickingStorage) return;
         pickingStorage = true;
-        dialogs.OpenFolderDialog("选择 DJstudio 文件夹或其上级目录", (ok, path) =>
+        dialogs.OpenFolderDialog(T("storage.pick_dialog"), (ok, path) =>
         {
             pickingStorage = false;
             if (!ok || string.IsNullOrWhiteSpace(path) || import != null || download != null)
@@ -120,7 +125,7 @@ internal sealed partial class StudioWindow
 
     private void DrawDownloadPopup()
     {
-        const string popup = "确认下载##DJstudio";
+        var popup = $"{T("storage.confirm_dl_title")}###DJstudioDownload";
         // A new double-click supersedes an earlier one even if neither has reached playback yet.
         // Wait for the folder picker's library rebuild before importing a file into the new catalog.
         if (download != null || import != null || pickingStorage) return;
@@ -159,13 +164,11 @@ internal sealed partial class StudioWindow
         ImGui.PushTextWrapPos(360 * G);
         ImGui.TextUnformatted(track.Title);
         ImGui.TextDisabled(MusicStorage.DownloadDirectory(config.MusicCacheFolder, gd));
-        ImGui.TextColored(Warning, gd
-            ? "GD 音乐台公开条款禁止下载。仅在另获音源及权利人明确授权时保存。"
-            : "请确认音源和权利人允许下载音频、歌词与封面。");
+        ImGui.TextColored(Warning, T(gd ? "storage.dl_gd_warn" : "storage.dl_other_warn"));
         ImGui.PopTextWrapPos();
-        var cancel = ImGui.Button("取消") || prompt.Intent is long expected && playback.IntentVersion != expected;
+        var cancel = ImGui.Button($"{T("common.cancel")}##cancel_dl_popup") || prompt.Intent is long expected && playback.IntentVersion != expected;
         ImGui.SameLine();
-        if (cancel || Primary(prompt.Intent.HasValue ? "已获授权，下载并播放" : "已获授权，下载"))
+        if (cancel || Primary($"{T(prompt.Intent.HasValue ? "storage.dl_confirm_play" : "storage.dl_confirm_only")}##ok_dl_popup"))
         {
             if (!cancel) StartDownload(prompt);
             downloadPrompt = null;
@@ -178,12 +181,13 @@ internal sealed partial class StudioWindow
     {
         var width = ImGui.GetContentRegionAvail().X;
         var height = ImGui.GetFontSize();
-        Label(ImGui.GetCursorScreenPos() + new Vector2(0, height / 2), width, downloadStatus, Muted);
+        var statusText = downloadStatus.Resolve();
+        Label(ImGui.GetCursorScreenPos() + new Vector2(0, height / 2), width, statusText, Muted);
         ImGui.Dummy(new Vector2(width, height));
-        Hint(downloadStatus);
+        Hint(statusText);
         if (download != null)
         {
-            if (ImGui.SmallButton("取消下载"))
+            if (ImGui.SmallButton($"{T("storage.cancel_dl")}##cancel_dl"))
             {
                 pendingDownload = null;
                 downloadCancel?.Cancel();
@@ -192,17 +196,17 @@ internal sealed partial class StudioWindow
         }
         if (downloaded != null)
         {
-            if (ImGui.SmallButton("查看下载"))
+            if (ImGui.SmallButton($"{T("storage.view_downloads")}##view_dl"))
             {
                 SelectFolder(downloadGroup);
                 SelectImportedTrack(downloaded);
                 currentPage = Page.Local;
-                downloadStatus = "";
+                downloadStatus = LocalizedText.Empty;
                 return;
             }
             ImGui.SameLine();
         }
-        if (ImGui.SmallButton("关闭##下载提示")) downloadStatus = "";
+        if (ImGui.SmallButton($"{T("common.close")}##close_dl_status")) downloadStatus = LocalizedText.Empty;
     }
 
     private void StartDownload(DownloadRequest request)
@@ -213,7 +217,7 @@ internal sealed partial class StudioWindow
         downloadGroup = track.SourceId == OnlineSource.BuiltInId ? LibraryFolders.Gd : LibraryFolders.Other;
         downloadCancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         var token = downloadCancel.Token;
-        downloadStatus = request.CheckOnly ? $"查找下载 · {track.Title}" : $"正在下载 · {track.Title}";
+        downloadStatus = L(request.CheckOnly ? "storage.checking_dl" : "storage.downloading", track.Title);
         download = Task.Run(async () =>
         {
             var path = request.CheckOnly ? MusicDownload.FindExisting(track, folder, token)
@@ -233,12 +237,12 @@ internal sealed partial class StudioWindow
         downloadStatus = ReadResult(job, result =>
         {
             var (request, path) = result;
-            if (request.CheckOnly && cancelled) return "操作已取消。";
-            if (request.CheckOnly && pendingDownload != null) return "";
+            if (request.CheckOnly && cancelled) return L("common.cancelled");
+            if (request.CheckOnly && pendingDownload != null) return LocalizedText.Empty;
             if (path == null)
             {
                 pendingDownload = request with { Checked = true };
-                return "";
+                return LocalizedText.Empty;
             }
             downloaded = local.ImportFile(path);
             LinkDownloadLyrics(request.Track, downloaded);
@@ -246,8 +250,8 @@ internal sealed partial class StudioWindow
             RefreshTracks();
             page = Math.Min(previous, Math.Max(0, (tracks.Count - 1) / PageSize));
             if (!cancelled && pendingDownload == null && request.Intent is long version && !lifetime.IsCancellationRequested &&
-                playback.TryPlayNow(downloaded, version)) return $"播放本地 · {downloaded.Title}";
-            return $"已保存 · {downloaded.Title}";
+                playback.TryPlayNow(downloaded, version)) return L("storage.playing_local", downloaded.Title);
+            return L("storage.saved_track", downloaded.Title);
         });
     }
 

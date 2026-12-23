@@ -1,5 +1,17 @@
 # DJstudio 更新记录
 
+## [0.1.2.0](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.2.0)
+
+### 四国语言本地化（I18n）
+
+- 新增基于嵌入式 JSON 词库的 `DJstudio.Core.I18n` 多语言系统（`Locales/zh.json`、`en.json`、`ja.json`、`ko.json`），支持**简体中文、English、日本語、한국어**四国语言。
+- 默认跟随游戏客户端语言（并监听 Dalamud 界面语言切换），可在「设置 → 界面语言」随时手动切换并即时生效；主窗口、迷你播放器、歌词预览、悬浮歌词、实时歌词编辑器、命令帮助及全部持久化状态提示（配置集状态、导入/下载/搜索/队列/模板状态等）均支持热切换。
+- 新增超宽文本悬停滚动（跑马灯）效果：侧边栏导航按钮、队列歌词入口与下拉选择框在文本超宽时默认保持省略号，鼠标悬浮时平滑往返滚动展示完整文案，移开后平滑归位。
+- 悬浮歌词字形范围补充韩文字形区段，并新增系统日文（Yu Gothic / Meiryo）、韩文（Malgun Gothic）与西文（Segoe UI）字体自动发现。
+- GitHub 主页 README 新增四国语言版本（默认中文 `README.md`，新增 `README.en.md`、`README.ja.md`、`README.ko.md`）与顶部语言切换徽章。
+
+[安装与更新](https://github.com/MWangLF/DJstudio/blob/v0.1.2.0/README.md#安装与更新) · [完整变更](https://github.com/MWangLF/DJstudio/compare/v0.1.1.0...v0.1.2.0)
+
 ## [0.1.1.0](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.1.0)
 
 ### 悬浮歌词与歌词预览

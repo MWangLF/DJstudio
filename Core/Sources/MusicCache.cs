@@ -41,9 +41,9 @@ public sealed class MusicCache : IDisposable
     private readonly SemaphoreSlim disk = new(1, 1);
     private volatile Session? current;
     private volatile CachedSong[] recent = [];
-    private volatile string status = "未启用缓存";
+    private volatile string statusKey = "cache.disabled";
     public IReadOnlyList<CachedSong> Recent => recent;
-    public string Status => status;
+    public string Status => I18n.T(statusKey);
     public const int MaximumSongs = 100;
     private volatile HashSet<string> manual = new(StringComparer.OrdinalIgnoreCase);
 
@@ -58,7 +58,7 @@ public sealed class MusicCache : IDisposable
         old?.Stop.Cancel();
         old?.Stop.Dispose();
         recent = [];
-        status = next == null ? "未启用缓存" : "正在读取缓存…";
+        statusKey = next == null ? "cache.disabled" : "cache.loading";
         return next == null ? Task.CompletedTask : Task.Run(() => InitializeAsync(next, folder));
     }
 
@@ -89,7 +89,7 @@ public sealed class MusicCache : IDisposable
             }
             if (current != session) return;
             Trim(session);
-            Update(session, "缓存就绪");
+            Update(session, "cache.ready");
         }
         catch (OperationCanceledException) when (session.Token.IsCancellationRequested) { }
         catch (Exception ex) when (IsDiskError(ex)) { Unavailable(session); }
@@ -283,7 +283,7 @@ public sealed class MusicCache : IDisposable
             var entry = new Entry(Format, track.ForStorage(), source.CacheIdentity, hash, session.LastUse, lyrics, coverHash);
             await SaveAsync(session, key, entry, token).ConfigureAwait(false);
             Trim(session);
-            Update(session, newAudio == null ? "已从本地缓存读取" : "已缓存音频");
+            Update(session, newAudio == null ? "cache.hit" : "cache.saved");
             session.MissingLyrics.Remove(key);
             if (lyrics == null && source.ProvidesLyrics && !manual.Contains(track.LyricKey))
                 _ = FetchAsync(session, source, track, key);
@@ -411,7 +411,7 @@ public sealed class MusicCache : IDisposable
                     }
                     CheckRoot(session);
                     await SaveAsync(session, key, active with { Lyrics = lyrics }, session.Token).ConfigureAwait(false);
-                    Update(session, status);
+                    Update(session, statusKey);
                 }
             }
             catch (OperationCanceledException) { }
@@ -455,17 +455,17 @@ public sealed class MusicCache : IDisposable
         }
     }
 
-    private void Update(Session session, string message)
+    private void Update(Session session, string key)
     {
         if (current != session) return;
         recent = session.Entries.Values.OrderByDescending(e => e.Played).Select(e => new CachedSong(e.Track, e.Lyrics != null)).ToArray();
-        status = message;
+        statusKey = key;
     }
 
     private static bool IsDiskError(Exception ex) => ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
     private void Unavailable(Session session)
     {
-        if (current == session) status = "缓存读写失败，请检查目录权限或剩余空间。仍可联网播放。";
+        if (current == session) statusKey = "cache.io_error";
     }
 
     public void Dispose() => _ = ConfigureAsync("", 0);

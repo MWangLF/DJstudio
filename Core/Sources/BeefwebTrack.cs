@@ -12,7 +12,7 @@ internal sealed record BeefwebTrack(string Source, string? Playlist, int Index)
         using var json = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = 16 });
         var player = json.RootElement.GetProperty("player");
         var state = player.GetProperty("playbackState").GetString();
-        if (state == "stopped") return (null, new(null, "", "", false, 0, 0, 0, "已停止"));
+        if (state == "stopped") return (null, new(null, "", "", false, 0, 0, 0, I18n.T("common.stopped")));
         if (state is not ("playing" or "paused")) throw new JsonException();
         var item = player.GetProperty("activeItem");
         var position = item.GetProperty("position").GetDouble();
@@ -29,7 +29,7 @@ internal sealed record BeefwebTrack(string Source, string? Playlist, int Index)
         var playlist = item.TryGetProperty("playlistId", out var id) ? id.GetString() : null;
         var index = item.TryGetProperty("index", out var row) ? row.GetInt32() : -1;
         var playing = state == "playing";
-        var status = path == null ? "当前曲目不是可读取的本机音频。" : playing ? "播放中" : "已暂停";
+        var status = path == null ? I18n.T("beefweb.unreadable") : I18n.T(playing ? "common.playing" : "common.paused");
         return (new(source, playlist, index), new(path, title, artist, playing, position, duration, 0, status));
     }
 

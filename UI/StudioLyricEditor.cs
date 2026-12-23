@@ -3,17 +3,19 @@ using System.Text;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Windowing;
+using DJstudio.Core;
 using DJstudio.Core.Lyrics;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
+using static DJstudio.Core.I18n;
 using static DJstudio.UI.StudioStyle;
 
 namespace DJstudio.UI;
 
 internal sealed partial class StudioWindow
 {
-    private const string LyricImportPopup = "导入歌词文件##DJstudioLyricImport";
-    private const string LyricPastePopup = "粘贴纯歌词##DJstudioLyricPaste";
+    private static string LyricImportPopup() => $"{T("editor.import_popup")}###DJstudioLyricImport";
+    private static string LyricPastePopup() => $"{T("editor.paste_popup")}###DJstudioLyricPaste";
     private const string LyricTemplate = "[00:00.00]\n";
 
     private bool focusLyricEditor;
@@ -33,8 +35,9 @@ internal sealed partial class StudioWindow
     private string editingTimeText = "";
     private int pendingFocusLyricRow = -1;
     private bool pendingScrollToSelectedRow;
-    private string lyricEditorStatus = "";
+    private LocalizedText lyricEditorStatus;
     private string? lyricEditorParseError;
+    private string lyricParseLang = "";
     private TimedLyrics? lyricEditorParsed;
     private int lyricEditorLastLine = -1;
     private int lyricImportTab;
@@ -42,6 +45,7 @@ internal sealed partial class StudioWindow
     private string lyricPasteBuffer = "";
     private bool openLyricImportPopup;
     private bool openLyricPastePopup;
+    private string lyricImportLang = "";
     private IReadOnlyList<LyricFileEntry> downloadedLyrics = [];
     private IReadOnlyList<LyricFileEntry> savedLyrics = [];
     private Task<(Track Track, string? Text, string? Error)>? lyricFetchTask;
@@ -67,7 +71,7 @@ internal sealed partial class StudioWindow
     {
         private readonly StudioWindow owner;
 
-        public LyricEditorWindow(StudioWindow owner) : base("实时歌词编辑器###DJstudioLyricEditor")
+        public LyricEditorWindow(StudioWindow owner) : base($"{T("window.lyric_editor")}###DJstudioLyricEditor")
         {
             this.owner = owner;
             Size = new Vector2(1140, 700);
@@ -84,6 +88,7 @@ internal sealed partial class StudioWindow
 
         public override void PreDraw()
         {
+            WindowName = $"{T("window.lyric_editor")}###DJstudioLyricEditor";
             Push();
             if (!owner.focusLyricEditor) return;
             owner.focusLyricEditor = false;
@@ -151,18 +156,18 @@ internal sealed partial class StudioWindow
             var (track, text, error) = task.GetAwaiter().GetResult();
             if (error != null)
             {
-                lyricEditorStatus = $"读取在线歌词失败：{error}";
+                lyricEditorStatus = L("editor.fetch_failed", error);
                 return;
             }
             if (string.IsNullOrWhiteSpace(text))
             {
-                lyricEditorStatus = $"「{SongName(track)}」未找到在线歌词，可点左侧「新建」或「粘贴纯歌词」开始编辑。";
+                lyricEditorStatus = L("editor.fetch_empty", SongName(track));
                 return;
             }
-            ApplyLoadedLyric(text, SongName(track), savedPath: null, sourcePath: null, $"已载入在线歌词：{SongName(track)}");
+            ApplyLoadedLyric(text, SongName(track), savedPath: null, sourcePath: null, L("editor.loaded_online", SongName(track)));
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { lyricEditorStatus = $"读取歌词失败：{ex.Message}"; }
+        catch (Exception ex) { lyricEditorStatus = L("editor.read_failed", ex.Message); }
     }
 
     private LyricPlaybackContext GetLyricPlaybackContext()
@@ -178,7 +183,7 @@ internal sealed partial class StudioWindow
                 return new(
                     track,
                     ext.Title.Length > 0 ? ext.Title : SongName(track),
-                    "Pulsar · Beefweb",
+                    T("player.pulsar_beefweb"),
                     ext.Position,
                     ext.Duration > 0 ? ext.Duration : null,
                     ext.Playing,
@@ -196,7 +201,7 @@ internal sealed partial class StudioWindow
                 return new(
                     localPos.Track,
                     SongName(localPos.Track),
-                    localPos.Playing ? "Pulsar · 队列" : "Pulsar · 已暂停",
+                    T(localPos.Playing ? "editor.mode_pulsar_playing" : "editor.mode_pulsar_paused"),
                     localPos.Seconds,
                     localPos.Duration > 0 ? localPos.Duration : null,
                     localPos.Playing,
@@ -215,7 +220,7 @@ internal sealed partial class StudioWindow
                 return new(
                     gameTrack,
                     SongName(gameTrack),
-                    "锚定替换 · 角色音乐",
+                    T("editor.mode_anchored"),
                     game.Position,
                     game.Timing?.Duration,
                     true,
@@ -233,7 +238,7 @@ internal sealed partial class StudioWindow
                 return new(
                     localPos.Track,
                     SongName(localPos.Track),
-                    localPos.Playing ? "本地预听" : "本地预听 · 已暂停",
+                    T(localPos.Playing ? "editor.mode_local_playing" : "editor.mode_local_paused"),
                     localPos.Seconds,
                     localPos.Duration > 0 ? localPos.Duration : null,
                     localPos.Playing,
@@ -249,8 +254,8 @@ internal sealed partial class StudioWindow
         var fallback = snap?.Current ?? selected;
         return new(
             fallback,
-            fallback != null ? SongName(fallback) : "暂未播放",
-            fallback != null ? "未播放" : "空闲",
+            fallback != null ? SongName(fallback) : T("common.not_playing"),
+            fallback != null ? T("common.not_playing_short") : T("common.idle"),
             null,
             null,
             false,
@@ -274,21 +279,21 @@ internal sealed partial class StudioWindow
         {
             LoadLyricFileIntoEditor(config.CommonLyricFile, Path.GetFileNameWithoutExtension(config.CommonLyricFile),
                 LyricStorage.IsInsideLyricsDirectory(config.MusicCacheFolder, config.CommonLyricFile),
-                "已自动载入当前公共歌词。");
+                L("editor.loaded_common_auto"));
             return;
         }
         if (lyricDoc.Rows.Count == 0)
             lyricDoc.Rows.Add(new LyricRow(0, ""));
     }
 
-    private bool TryLoadTrackLocalLyric(Track track, out string message)
+    private bool TryLoadTrackLocalLyric(Track track, out LocalizedText message)
     {
         var key = config.BindingKey(track);
         if (config.LyricFiles.TryGetValue(key, out var bound) && File.Exists(bound))
         {
             LoadLyricFileIntoEditor(bound, Path.GetFileNameWithoutExtension(bound),
                 LyricStorage.IsInsideLyricsDirectory(config.MusicCacheFolder, bound),
-                $"已载入「{SongName(track)}」已绑定的歌词。");
+                L("editor.loaded_bound", SongName(track)));
             message = lyricEditorStatus;
             return true;
         }
@@ -299,7 +304,7 @@ internal sealed partial class StudioWindow
             {
                 LoadLyricFileIntoEditor(sidecar, SongName(track),
                     LyricStorage.IsInsideLyricsDirectory(config.MusicCacheFolder, sidecar),
-                    $"已载入「{SongName(track)}」同名歌词文件。");
+                    L("editor.loaded_sidecar", SongName(track)));
                 message = lyricEditorStatus;
                 return true;
             }
@@ -313,14 +318,14 @@ internal sealed partial class StudioWindow
                 if (dlLrc != null && File.Exists(dlLrc))
                 {
                     LoadLyricFileIntoEditor(dlLrc, SongName(track), isSavedInLyricsDir: false,
-                        $"已载入已下载歌曲「{SongName(track)}」的歌词文件。");
+                        L("editor.loaded_downloaded", SongName(track)));
                     message = lyricEditorStatus;
                     return true;
                 }
             }
             catch (Exception) { }
         }
-        message = "";
+        message = LocalizedText.Empty;
         return false;
     }
 
@@ -335,10 +340,10 @@ internal sealed partial class StudioWindow
             {
                 LoadLyricFileIntoEditor(config.CommonLyricFile, Path.GetFileNameWithoutExtension(config.CommonLyricFile),
                     LyricStorage.IsInsideLyricsDirectory(config.MusicCacheFolder, config.CommonLyricFile),
-                    "已载入公共歌词文件。");
+                    L("editor.loaded_common"));
                 return;
             }
-            lyricEditorStatus = "当前没有正在播放或选中的曲目。";
+            lyricEditorStatus = L("editor.no_active_track");
             return;
         }
         if (TryLoadTrackLocalLyric(track, out _)) return;
@@ -346,7 +351,7 @@ internal sealed partial class StudioWindow
         {
             lyricFetchCancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
             var token = lyricFetchCancel.Token;
-            lyricEditorStatus = $"正在获取「{SongName(track)}」的在线歌词…";
+            lyricEditorStatus = L("editor.fetching_online", SongName(track));
             lyricFetchTask = Task.Run(async () =>
             {
                 try
@@ -363,13 +368,13 @@ internal sealed partial class StudioWindow
         {
             LoadLyricFileIntoEditor(config.CommonLyricFile, Path.GetFileNameWithoutExtension(config.CommonLyricFile),
                 LyricStorage.IsInsideLyricsDirectory(config.MusicCacheFolder, config.CommonLyricFile),
-                $"「{SongName(track)}」无本地歌词，已载入公共歌词。");
+                L("editor.loaded_common_fallback", SongName(track)));
             return;
         }
-        lyricEditorStatus = $"未找到「{SongName(track)}」的歌词文件，可从本地导入、粘贴纯歌词或新建。";
+        lyricEditorStatus = L("editor.not_found_track", SongName(track));
     }
 
-    private void LoadLyricFileIntoEditor(string path, string suggestedName, bool isSavedInLyricsDir, string? customStatus = null)
+    private void LoadLyricFileIntoEditor(string path, string suggestedName, bool isSavedInLyricsDir, LocalizedText customStatus = default)
     {
         CancelLyricFetch();
         try
@@ -379,15 +384,15 @@ internal sealed partial class StudioWindow
             ApplyLoadedLyric(text, cleanName,
                 savedPath: isSavedInLyricsDir ? Path.GetFullPath(path) : null,
                 sourcePath: isSavedInLyricsDir ? null : Path.GetFullPath(path),
-                customStatus ?? $"已导入：{Path.GetFileName(path)}");
+                customStatus.IsEmpty ? L("editor.imported_file", Path.GetFileName(path)) : customStatus);
         }
         catch (Exception ex)
         {
-            lyricEditorStatus = $"导入失败：{ex.Message}";
+            lyricEditorStatus = L("editor.import_failed", ex.Message);
         }
     }
 
-    private void ApplyLoadedLyric(string text, string fileName, string? savedPath, string? sourcePath, string status)
+    private void ApplyLoadedLyric(string text, string fileName, string? savedPath, string? sourcePath, LocalizedText status)
     {
         lyricEditorText = LyricStorage.NormalizeLineEndings(text);
         lyricDoc = LyricDocument.Parse(lyricEditorText);
@@ -415,12 +420,14 @@ internal sealed partial class StudioWindow
 
     private void RefreshLyricImportLists()
     {
+        lyricImportLang = CurrentLanguage;
         downloadedLyrics = LyricStorage.ListDownloadedLyrics(config.MusicCacheFolder);
         savedLyrics = LyricStorage.ListSavedLyrics(config.MusicCacheFolder);
     }
 
     private void ParseAndSyncLyricEditor(bool preserveValidOnFailure = true)
     {
+        lyricParseLang = CurrentLanguage;
         if (TimedLyrics.TryParse(lyricEditorText, out var parsed, out var error))
         {
             lyricEditorParsed = parsed;
@@ -444,12 +451,12 @@ internal sealed partial class StudioWindow
         titles.SetLiveLyrics(lyricEditorSavedPath, lyricEditorSourcePath, lyricEditorParsed);
     }
 
-    private string? SaveEditedLyrics(out string? error)
+    private string? SaveEditedLyrics(out LocalizedText error)
     {
-        error = null;
+        error = LocalizedText.Empty;
         if (string.IsNullOrWhiteSpace(config.MusicCacheFolder))
         {
-            error = "请先选择 DJstudio 文件夹，再保存编辑后的歌词。";
+            error = L("editor.need_folder");
             return null;
         }
         try
@@ -600,12 +607,12 @@ internal sealed partial class StudioWindow
         if (openLyricImportPopup)
         {
             openLyricImportPopup = false;
-            ImGui.OpenPopup(LyricImportPopup);
+            ImGui.OpenPopup(LyricImportPopup());
         }
         if (openLyricPastePopup)
         {
             openLyricPastePopup = false;
-            ImGui.OpenPopup(LyricPastePopup);
+            ImGui.OpenPopup(LyricPastePopup());
         }
         DrawLyricImportPopup();
         DrawLyricPastePopup();
@@ -621,23 +628,27 @@ internal sealed partial class StudioWindow
         // Brand equalizer + title (mirrors StudioLayout.DrawNavigation).
         Bars(draw, new Vector2(min.X + 20 * G, midY), 0.92f);
         var titleX = min.X + 40 * G;
-        Label(draw, new Vector2(titleX, midY), 116 * G, "实时歌词编辑器", Ink);
+        var editorTitle = T("window.lyric_editor");
+        var editorTitleW = MathF.Min(180 * G, MathF.Ceiling(ImGui.CalcTextSize(editorTitle).X + 4 * G));
+        Label(draw, new Vector2(titleX, midY), editorTitleW, editorTitle, Ink);
 
         // Subtle vertical divider between brand and file controls.
-        var divX = min.X + 162 * G;
+        var divX = titleX + editorTitleW + 8 * G;
         draw.AddLine(new Vector2(divX, min.Y + 10 * G), new Vector2(divX, max.Y - 10 * G), ImGui.GetColorU32(Edge));
 
         // File name input + .lrc + status badges.
         var frameH = ImGui.GetFrameHeight();
         var inputY = midY - frameH * 0.5f;
         var x = divX + 12 * G;
-        Label(draw, new Vector2(x, midY), 40 * G, "文件", Muted);
-        x += 34 * G;
+        var fileLbl = T("editor.file_label");
+        var fileLblW = MathF.Ceiling(ImGui.CalcTextSize(fileLbl).X + 4 * G);
+        Label(draw, new Vector2(x, midY), fileLblW, fileLbl, Muted);
+        x += fileLblW + 4 * G;
 
         var nameW = Math.Clamp((max.X - min.X) * 0.22f, 145 * G, 220 * G);
         ImGui.SetCursorScreenPos(new Vector2(x, inputY));
         ImGui.SetNextItemWidth(nameW);
-        if (ImGui.InputTextWithHint("##LyricFileName", "保存的歌词文件名", ref lyricEditorFileName, 128))
+        if (ImGui.InputTextWithHint("##LyricFileName", T("editor.filename_hint"), ref lyricEditorFileName, 128))
             lyricEditorDirty = true;
         x += nameW + 5 * G;
 
@@ -648,21 +659,23 @@ internal sealed partial class StudioWindow
         var rightLimit = max.X - 42 * G;
         if (!hasFolder)
         {
-            var warnText = "未选择 DJstudio 文件夹";
-            var warnW = MathF.Min(ImGui.CalcTextSize(warnText).X + 4 * G, MathF.Max(60 * G, rightLimit - x - 86 * G));
+            var pickLbl = T("editor.pick_folder_btn");
+            var pickW = MathF.Max(76 * G, MathF.Ceiling(ImGui.CalcTextSize(pickLbl).X + 16 * G));
+            var warnText = T("editor.no_folder_warn");
+            var warnW = MathF.Min(ImGui.CalcTextSize(warnText).X + 4 * G, MathF.Max(60 * G, rightLimit - x - pickW - 10 * G));
             Label(draw, new Vector2(x, midY), warnW, warnText, Warning);
             x += warnW + 6 * G;
-            if (x + 76 * G < rightLimit)
+            if (x + pickW < rightLimit)
             {
                 ImGui.SetCursorScreenPos(new Vector2(x, inputY));
-                if (ImGui.Button("选择文件夹", new Vector2(76 * G, frameH))) PickStorage();
+                if (ImGui.Button($"{pickLbl}##pick_dir_hdr", new Vector2(pickW, frameH))) PickStorage();
             }
         }
         else if (x + 48 * G < rightLimit)
         {
             var destHint = Path.Combine(MusicStorage.LyricsDirectory(config.MusicCacheFolder),
                 LyricStorage.SanitizeFileName(lyricEditorFileName) + ".lrc");
-            var badge = lyricEditorDirty ? "● 未保存" : lyricEditorSavedPath != null ? "已保存" : "草稿";
+            var badge = T(lyricEditorDirty ? "editor.badge_unsaved" : lyricEditorSavedPath != null ? "editor.badge_saved" : "editor.badge_draft");
             var badgeCol = lyricEditorDirty ? Warning : Highlight;
             var badgeW = ImGui.CalcTextSize(badge).X + 14 * G;
             var pillMin = new Vector2(x, midY - 11 * G);
@@ -672,12 +685,12 @@ internal sealed partial class StudioWindow
             Label(draw, new Vector2(pillMin.X + 7 * G, midY), MathF.Max(12 * G, pillMax.X - pillMin.X - 14 * G), badge, badgeCol);
             ImGui.SetCursorScreenPos(pillMin);
             ImGui.Dummy(pillMax - pillMin);
-            Hint($"保存位置：{destHint}");
+            Hint(T("editor.save_dest_hint", destHint));
             x = pillMax.X + 8 * G;
 
-            string? subBadge = isLiveMatching ? "实时生效中"
-                : isTrackBound ? "已绑定当前曲目"
-                : isCommonBound ? "已设为公共歌词"
+            string? subBadge = isLiveMatching ? T("editor.badge_live")
+                : isTrackBound ? T("editor.badge_track_bound")
+                : isCommonBound ? T("editor.badge_common_bound")
                 : null;
             if (subBadge != null && x + 60 * G < rightLimit)
             {
@@ -693,7 +706,7 @@ internal sealed partial class StudioWindow
 
         // Custom close button (mirrors StudioLayout.DrawQueue top-right close button).
         ImGui.SetCursorScreenPos(new Vector2(max.X - 36 * G, midY - 15 * G));
-        if (IconButton("关闭歌词编辑器", FontAwesomeIcon.Times, "关闭实时歌词编辑器", 30))
+        if (IconButton("close_lyric_editor", FontAwesomeIcon.Times, T("editor.close_tip"), 30))
             CloseLyricEditor();
     }
 
@@ -722,64 +735,64 @@ internal sealed partial class StudioWindow
     private void DrawLyricSidebarZone(LyricPlaybackContext ctx)
     {
         // Section 1: Lyric sources (styled like main window's DrawNavigation).
-        ImGui.TextDisabled("  歌词来源");
-        if (SidebarAction("##SrcDownloaded", "导入下载 / 已编辑", FontAwesomeIcon.Download,
-            "从 DJstudio/Downloads 导入已下载音乐的 .lrc，或打开 DJstudio/Lyrics 里编辑过的歌词。"))
+        ImGui.TextDisabled(T("editor.sec_source"));
+        if (SidebarAction("##SrcDownloaded", T("editor.src_downloaded"), FontAwesomeIcon.Download,
+            T("editor.src_downloaded_tip")))
         {
             RefreshLyricImportLists();
             lyricImportFilter = "";
             openLyricImportPopup = true;
         }
-        if (SidebarAction("##SrcLocal", "从本地选择 .lrc", FontAwesomeIcon.FolderOpen,
-            "从本机任意目录选择 .lrc 歌词文件导入编辑。"))
+        if (SidebarAction("##SrcLocal", T("editor.src_local"), FontAwesomeIcon.FolderOpen,
+            T("editor.src_local_tip")))
         {
-            dialogs.OpenFileDialog("选择要编辑的 .lrc 歌词文件", ".lrc", (ok, path) =>
+            dialogs.OpenFileDialog(T("editor.src_local_dialog"), ".lrc", (ok, path) =>
             {
                 if (!ok || string.IsNullOrWhiteSpace(path)) return;
                 LoadLyricFileIntoEditor(path, Path.GetFileNameWithoutExtension(path),
                     LyricStorage.IsInsideLyricsDirectory(config.MusicCacheFolder, path));
             });
         }
-        if (SidebarAction("##SrcCurrent", lyricFetchTask != null ? "正在读取歌词…" : "载入当前曲目", FontAwesomeIcon.Music,
-            ctx.Track != null ? $"载入「{SongName(ctx.Track)}」的绑定歌词、同名文件或在线歌词。" : "载入当前曲目或公共歌词。",
+        if (SidebarAction("##SrcCurrent", T(lyricFetchTask != null ? "editor.src_loading" : "editor.src_current"), FontAwesomeIcon.Music,
+            ctx.Track != null ? T("editor.src_current_tip_track", SongName(ctx.Track)) : T("editor.src_current_tip_none"),
             enabled: lyricFetchTask == null))
             LoadCurrentTrackLyrics();
-        if (SidebarAction("##SrcPaste", "粘贴纯歌词", FontAwesomeIcon.Clipboard,
-            "批量粘贴不带时间戳的纯文本歌词，再配合时间轴逐行打点。"))
+        if (SidebarAction("##SrcPaste", T("editor.src_paste"), FontAwesomeIcon.Clipboard,
+            T("editor.src_paste_tip")))
         {
             lyricPasteBuffer = "";
             openLyricPastePopup = true;
         }
-        if (SidebarAction("##SrcNew", "新建空白歌词", FontAwesomeIcon.Plus,
-            "清空当前编辑内容，新建一份空白歌词。"))
-            ApplyLoadedLyric(LyricTemplate, ctx.Track != null ? LyricStorage.SanitizeFileName(SongName(ctx.Track)) : "新歌词",
-                savedPath: null, sourcePath: null, "已新建空白歌词，请直接输入歌词并在侧边栏或时间轴选时间。");
+        if (SidebarAction("##SrcNew", T("editor.src_new"), FontAwesomeIcon.Plus,
+            T("editor.src_new_tip")))
+            ApplyLoadedLyric(LyricTemplate, ctx.Track != null ? LyricStorage.SanitizeFileName(SongName(ctx.Track)) : T("editor.new_default_name"),
+                savedPath: null, sourcePath: null, L("editor.new_created"));
 
         ImGui.Spacing();
         ImGui.Separator();
         ImGui.Spacing();
 
         // Section 2: Timing & sorting tools.
-        ImGui.TextDisabled("  时间整理");
+        ImGui.TextDisabled(T("editor.sec_timing"));
         var availW = ImGui.GetContentRegionAvail().X;
         var btnGap = 3 * G;
         var shiftW = MathF.Floor((availW - 3 * btnGap) / 4f);
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(2 * G, ImGui.GetStyle().FramePadding.Y));
-        if (ImGui.Button("-0.5s", new Vector2(shiftW, 0))) ShiftEditor(-500);
-        Hint("全曲时间戳整体提前 0.5 秒");
+        if (ImGui.Button("-0.5s##shift_m500", new Vector2(shiftW, 0))) ShiftEditor(-500);
+        Hint(T("editor.shift_m500"));
         ImGui.SameLine(0, btnGap);
-        if (ImGui.Button("-0.1s", new Vector2(shiftW, 0))) ShiftEditor(-100);
-        Hint("全曲时间戳整体提前 0.1 秒");
+        if (ImGui.Button("-0.1s##shift_m100", new Vector2(shiftW, 0))) ShiftEditor(-100);
+        Hint(T("editor.shift_m100"));
         ImGui.SameLine(0, btnGap);
-        if (ImGui.Button("+0.1s", new Vector2(shiftW, 0))) ShiftEditor(100);
-        Hint("全曲时间戳整体延后 0.1 秒");
+        if (ImGui.Button("+0.1s##shift_p100", new Vector2(shiftW, 0))) ShiftEditor(100);
+        Hint(T("editor.shift_p100"));
         ImGui.SameLine(0, btnGap);
-        if (ImGui.Button("+0.5s", new Vector2(availW - 3 * (shiftW + btnGap), 0))) ShiftEditor(500);
-        Hint("全曲时间戳整体延后 0.5 秒");
+        if (ImGui.Button("+0.5s##shift_p500", new Vector2(availW - 3 * (shiftW + btnGap), 0))) ShiftEditor(500);
+        Hint(T("editor.shift_p500"));
         ImGui.PopStyleVar();
 
-        if (SidebarAction("##SortByTime", "按时间戳排序", FontAwesomeIcon.SortAmountDown,
-            "按侧边栏时间戳升序整理所有歌词行，未设时间的行排在末尾。"))
+        if (SidebarAction("##SortByTime", T("editor.sort_time"), FontAwesomeIcon.SortAmountDown,
+            T("editor.sort_time_tip")))
         {
             if (lyricEditorRawMode)
             {
@@ -801,12 +814,12 @@ internal sealed partial class StudioWindow
         ImGui.Spacing();
 
         // Section 3: Sync options & Save/Bind actions.
-        ImGui.TextDisabled("  同步与保存");
-        if (ImGui.Checkbox("编辑时实时生效", ref lyricEditorLiveSync))
+        ImGui.TextDisabled(T("editor.sec_sync_save"));
+        if (ImGui.Checkbox($"{T("editor.chk_live_sync")}##live_sync", ref lyricEditorLiveSync))
             SyncLyricEditorLive();
-        Hint("当编辑的歌词已绑定到当前播放曲目或公共歌词时，改动会实时同步到插件与 Honorific 称号。");
-        ImGui.Checkbox("自动跟随播放", ref lyricEditorAutoScroll);
-        Hint("播放时自动滚动到当前演唱的歌词行。");
+        Hint(T("editor.chk_live_sync_tip"));
+        ImGui.Checkbox($"{T("editor.chk_auto_scroll")}##auto_scroll", ref lyricEditorAutoScroll);
+        Hint(T("editor.chk_auto_scroll_tip"));
 
         ImGui.Spacing();
         var hasFolder = !string.IsNullOrWhiteSpace(config.MusicCacheFolder);
@@ -814,51 +827,49 @@ internal sealed partial class StudioWindow
         var bindTarget = ctx.Track ?? selected ?? state?.Current;
 
         ImGui.BeginDisabled(!canSave);
-        if (ImGui.Button("保存歌词", new Vector2(availW, 0)))
+        if (ImGui.Button($"{T("editor.save_btn")}##save_lrc", new Vector2(availW, 0)))
         {
             var path = SaveEditedLyrics(out var err);
-            if (err != null) lyricEditorStatus = $"保存失败：{err}";
+            if (!err.IsEmpty) lyricEditorStatus = L("editor.save_failed", err);
             else if (path != null)
             {
                 var bound = IsActivePathBoundTo(path, ctx.Track, out _, out _);
-                lyricEditorStatus = bound
-                    ? $"已保存到 {Path.GetFileName(path)}，已同步生效。"
-                    : $"已保存到 {Path.GetFileName(path)}（未绑定，可点下方按钮绑定到曲目或公共歌词）。";
+                lyricEditorStatus = L(bound ? "editor.saved_live" : "editor.saved_unbound", Path.GetFileName(path));
             }
         }
-        Hint("保存到 DJstudio/Lyrics 目录；已绑定该歌词的曲目或公共歌词将立即生效。");
+        Hint(T("editor.save_tip"));
 
         ImGui.BeginDisabled(bindTarget == null);
-        if (Primary("保存并绑定当前曲目", availW) && bindTarget != null)
+        if (Primary($"{T("editor.save_bind_track")}##save_bind_track", availW) && bindTarget != null)
         {
             var path = SaveEditedLyrics(out var err);
-            if (err != null) lyricEditorStatus = $"保存失败：{err}";
+            if (!err.IsEmpty) lyricEditorStatus = L("editor.save_failed", err);
             else if (path != null)
             {
                 config.LyricFiles[config.BindingKey(bindTarget)] = path;
                 SaveLyricBindings();
                 titles.NotifyFileChanged(path);
                 SyncLyricEditorLive();
-                lyricEditorStatus = $"已保存并绑定到「{SongName(bindTarget)}」：{Path.GetFileName(path)}";
+                lyricEditorStatus = L("editor.saved_bound_track", SongName(bindTarget), Path.GetFileName(path));
             }
         }
         ImGui.EndDisabled();
-        Hint(bindTarget != null ? $"保存到 DJstudio/Lyrics 并绑定到「{SongName(bindTarget)}」。" : "请先播放或选中一首歌曲。");
+        Hint(bindTarget != null ? T("editor.save_bind_track_tip", SongName(bindTarget)) : T("editor.need_track_first"));
 
-        if (ImGui.Button("保存并设为公共歌词", new Vector2(availW, 0)))
+        if (ImGui.Button($"{T("editor.save_bind_common")}##save_bind_common", new Vector2(availW, 0)))
         {
             var path = SaveEditedLyrics(out var err);
-            if (err != null) lyricEditorStatus = $"保存失败：{err}";
+            if (!err.IsEmpty) lyricEditorStatus = L("editor.save_failed", err);
             else if (path != null)
             {
                 config.CommonLyricFile = path;
                 SaveLyricBindings();
                 titles.NotifyFileChanged(path);
                 SyncLyricEditorLive();
-                lyricEditorStatus = $"已保存并设为公共歌词：{Path.GetFileName(path)}";
+                lyricEditorStatus = L("editor.saved_common", Path.GetFileName(path));
             }
         }
-        Hint("保存到 DJstudio/Lyrics 并设为公共歌词，立即对所有未单独绑定的曲目生效。");
+        Hint(T("editor.save_bind_common_tip"));
         ImGui.EndDisabled();
     }
 
@@ -867,15 +878,21 @@ internal sealed partial class StudioWindow
         // Workspace top header: section title + count + Visual/Raw view toggle.
         var availW = ImGui.GetContentRegionAvail().X;
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted(lyricEditorRawMode ? "LRC 源码编辑" : "逐行歌词编辑");
+        ImGui.TextUnformatted(T(lyricEditorRawMode ? "editor.view_raw" : "editor.view_rows"));
         ImGui.SameLine(0, 10 * G);
         var timedCount = lyricDoc.TimedRowCount();
+        if (lyricEditorParseError != null && lyricParseLang != CurrentLanguage)
+            ParseAndSyncLyricEditor();
         if (lyricEditorParseError != null && timedCount == 0)
-            ImGui.TextColored(Warning, $"尚未设置时间戳 · 共 {lyricDoc.Rows.Count} 行");
+            ImGui.TextColored(Warning, T("editor.no_timestamps_warn", lyricDoc.Rows.Count));
         else
-            ImGui.TextDisabled($"{timedCount} / {lyricDoc.Rows.Count} 行已设时间 · 选中第 {lyricSelectedRow + 1:00} 行");
+            ImGui.TextDisabled(T("editor.rows_summary", timedCount, lyricDoc.Rows.Count, lyricSelectedRow + 1));
 
-        var toggleW = 104 * G;
+        var rowsLbl = T("editor.tab_rows");
+        var rawLbl = T("editor.tab_raw");
+        var rowsBtnW = MathF.Max(48 * G, MathF.Ceiling(ImGui.CalcTextSize(rowsLbl).X + 16 * G));
+        var rawBtnW = MathF.Max(48 * G, MathF.Ceiling(ImGui.CalcTextSize(rawLbl).X + 16 * G));
+        var toggleW = rowsBtnW + rawBtnW + 8 * G;
         if (availW > 260 * G)
             ImGui.SameLine(ImGui.GetWindowContentRegionMax().X - toggleW);
         else
@@ -883,9 +900,9 @@ internal sealed partial class StudioWindow
 
         if (!lyricEditorRawMode)
         {
-            if (Primary("逐行", 48 * G)) { }
+            if (Primary($"{rowsLbl}##view_rows", rowsBtnW)) { }
             ImGui.SameLine(0, 4 * G);
-            if (ImGui.Button("源码", new Vector2(48 * G, 0)))
+            if (ImGui.Button($"{rawLbl}##view_raw", new Vector2(rawBtnW, 0)))
             {
                 lyricEditorText = lyricDoc.ToLrc();
                 editingTimeRow = -1;
@@ -894,7 +911,7 @@ internal sealed partial class StudioWindow
         }
         else
         {
-            if (ImGui.Button("逐行", new Vector2(48 * G, 0)))
+            if (ImGui.Button($"{rowsLbl}##view_rows", new Vector2(rowsBtnW, 0)))
             {
                 lyricDoc = LyricDocument.Parse(lyricEditorText);
                 if (lyricDoc.Rows.Count == 0) lyricDoc.Rows.Add(new LyricRow(null, ""));
@@ -903,9 +920,9 @@ internal sealed partial class StudioWindow
                 lyricEditorRawMode = false;
             }
             ImGui.SameLine(0, 4 * G);
-            if (Primary("源码", 48 * G)) { }
+            if (Primary($"{rawLbl}##view_raw", rawBtnW)) { }
         }
-        Hint("在「逐行（侧边栏时间戳 + 纯歌词）」与「LRC 源码」视图之间切换。");
+        Hint(T("editor.tab_toggle_tip"));
 
         ImGui.Separator();
 
@@ -958,19 +975,19 @@ internal sealed partial class StudioWindow
         var ctrlY = innerMax.Y - MathF.Max(28 * G, frameH);
         var paused = !ctx.Playing;
         var playHint = ctx.CanTogglePause
-            ? (paused ? "继续播放" : "暂停播放")
-            : ctx.Position.HasValue ? "当前音源不支持在编辑器中暂停/继续" : "当前未在播放";
+            ? T(paused ? "player.btn_resume" : "player.btn_pause")
+            : T(ctx.Position.HasValue ? "editor.no_pause_support" : "editor.not_playing_now");
         ImGui.SetCursorScreenPos(new Vector2(innerMin.X, ctrlY + (MathF.Max(28 * G, frameH) - 28 * G) * 0.5f));
-        if (IconButton("歌词播放暂停", paused ? FontAwesomeIcon.Play : FontAwesomeIcon.Pause, playHint, 28,
+        if (IconButton("lyric_play_pause", paused ? FontAwesomeIcon.Play : FontAwesomeIcon.Pause, playHint, 28,
             primary: ctx.Playing, enabled: ctx.CanTogglePause, round: true))
             ctx.TogglePause?.Invoke();
 
         ImGui.SetCursorScreenPos(new Vector2(innerMin.X + 34 * G, innerMax.Y - frameH));
         ImGui.BeginDisabled(!ctx.Position.HasValue);
-        if (Primary($"打点第 {lyricSelectedRow + 1:00} 行并下一行", MathF.Max(110 * G, leftBlockW - 38 * G)) && ctx.Position.HasValue)
+        if (Primary($"{T("editor.stamp_next", lyricSelectedRow + 1)}##stamp_next", MathF.Max(110 * G, leftBlockW - 38 * G)) && ctx.Position.HasValue)
             StampSelectedRowAndAdvance(ctx.Position.Value);
         ImGui.EndDisabled();
-        Hint("将当前播放进度写入选中行的侧边时间戳，并自动选中下一行。");
+        Hint(T("editor.stamp_next_tip"));
 
         // Subtle vertical divider aligned with the sidebar/workspace split.
         draw.AddLine(new Vector2(sepX, innerMin.Y + 2 * G), new Vector2(sepX, innerMax.Y - 2 * G), ImGui.GetColorU32(Edge));
@@ -981,7 +998,7 @@ internal sealed partial class StudioWindow
 
         // Top strip of right block: Live Honorific preview pill + exact clock.
         var previewTitle = ctx.Track != null ? ctx.Track.Title
-            : lyricEditorFileName.Length > 0 ? lyricEditorFileName : "示例歌曲";
+            : lyricEditorFileName.Length > 0 ? lyricEditorFileName : T("editor.sample_song");
         var stripArtist = ctx.Track?.Online == null;
         var previewKey = (previewTitle, config.TitleMode, stripArtist);
         if (lyricPreviewCaption == null || lyricPreviewKey != previewKey)
@@ -990,7 +1007,7 @@ internal sealed partial class StudioWindow
             lyricPreviewKey = previewKey;
         }
         var previewText = lyricPreviewCaption.Render(lyricEditorParsed, ctx.Position, config.LyricAdvanceMs);
-        var previewLabel = $"实时称号：{previewText}";
+        var previewLabel = T("editor.live_title_preview", previewText);
 
         var posText = ctx.Position.HasValue ? LyricDocument.FormatSidebarTime((int)Math.Round(ctx.Position.Value * 1000)) : "--:--.--";
         var durText = ctx.Duration.HasValue ? MusicTimelineView.Clock(ctx.Duration) : $"{MusicTimelineView.Clock(timelineDuration)}*";
@@ -1119,23 +1136,20 @@ internal sealed partial class StudioWindow
 
             var tip = new StringBuilder();
             var hoverFmt = LyricDocument.FormatSidebarTime((int)Math.Round(hoverSec * 1000.0));
-            tip.Append($"时间 {hoverFmt}");
+            tip.Append(T("editor.tl_time", hoverFmt));
             if (hoveredMarkerRow >= 0)
             {
                 var mr = lyricDoc.Rows[hoveredMarkerRow];
-                var preview = string.IsNullOrWhiteSpace(mr.Text) ? "（间奏）" : mr.Text;
-                tip.Append($"\n标记 · 第 {hoveredMarkerRow + 1:00} 行 [{LyricDocument.FormatSidebarTime(mr.TimeMs)}] {preview}");
+                var preview = string.IsNullOrWhiteSpace(mr.Text) ? T("editor.interlude") : mr.Text;
+                tip.Append('\n').Append(T("editor.tl_marker", hoveredMarkerRow + 1, LyricDocument.FormatSidebarTime(mr.TimeMs), preview));
             }
             if (ctx.CanSeek)
             {
-                if (pickByLeft)
-                    tip.Append($"\n左键点击 / 拖动：将第 {lyricSelectedRow + 1:00} 行设为 {hoverFmt}\n右键点击：跳播到此处试听");
-                else
-                    tip.Append($"\n左键拖动：跳转到 {hoverFmt}\n右键点击 / 拖动：将第 {lyricSelectedRow + 1:00} 行设为 {hoverFmt}");
+                tip.Append('\n').Append(T(pickByLeft ? "editor.tl_tip_pick" : "editor.tl_tip_seek", lyricSelectedRow + 1, hoverFmt));
             }
             else
             {
-                tip.Append($"\n左键点击 / 拖动：将第 {lyricSelectedRow + 1:00} 行设为 {hoverFmt}");
+                tip.Append('\n').Append(T("editor.tl_tip_pick_only", lyricSelectedRow + 1, hoverFmt));
             }
             ShowTooltip(tip.ToString());
         }
@@ -1165,24 +1179,22 @@ internal sealed partial class StudioWindow
         ImGui.SetCursorScreenPos(new Vector2(rightX, modeRowY));
         if (ctx.CanSeek)
         {
-            var modeLabel = lyricTimelinePickMode ? "时间轴左键：选时间戳" : "时间轴左键：跳播";
+            var modeLabel = T(lyricTimelinePickMode ? "editor.tl_mode_pick" : "editor.tl_mode_seek");
             var modeW = ImGui.CalcTextSize(modeLabel).X + 18 * G;
             if (lyricTimelinePickMode)
             {
-                if (Primary(modeLabel, modeW)) lyricTimelinePickMode = false;
+                if (Primary($"{modeLabel}##tl_mode_btn", modeW)) lyricTimelinePickMode = false;
             }
             else
             {
-                if (ImGui.Button(modeLabel, new Vector2(modeW, 0))) lyricTimelinePickMode = true;
+                if (ImGui.Button($"{modeLabel}##tl_mode_btn", new Vector2(modeW, 0))) lyricTimelinePickMode = true;
             }
-            Hint(lyricTimelinePickMode
-                ? "当前左键点击/拖动时间轴直接修改选中行时间戳（右键可跳播试听）。点击切回跳播模式。"
-                : "当前左键拖动时间轴跳播，右键点击/拖动直接修改选中行时间戳。点击切换为左键选时间戳。");
+            Hint(T(lyricTimelinePickMode ? "editor.tl_mode_pick_tip" : "editor.tl_mode_seek_tip"));
             statusStartX = rightX + modeW + 10 * G;
         }
         else
         {
-            var autoHint = $"点击 / 拖动时间轴直接设第 {lyricSelectedRow + 1:00} 行时间";
+            var autoHint = T("editor.tl_auto_hint", lyricSelectedRow + 1);
             var hintW = ImGui.CalcTextSize(autoHint).X + 6 * G;
             Label(draw, new Vector2(rightX, modeRowY + frameH * 0.5f), MathF.Min(hintW, rightW), autoHint, Warning);
             statusStartX = rightX + hintW + 10 * G;
@@ -1191,9 +1203,9 @@ internal sealed partial class StudioWindow
         var statusAvailW = innerMax.X - statusStartX;
         if (statusAvailW > 40 * G)
         {
-            var msg = lyricEditorStatus.Length > 0
-                ? lyricEditorStatus
-                : ctx.CanSeek ? "提示：右键时间轴也可直接为选中行选时间戳" : "";
+            var msg = !lyricEditorStatus.IsEmpty
+                ? lyricEditorStatus.Resolve()
+                : ctx.CanSeek ? T("editor.tl_right_hint") : "";
             if (msg.Length > 0)
             {
                 Label(draw, new Vector2(statusStartX, modeRowY + frameH * 0.5f), statusAvailW, msg, Muted);
@@ -1271,10 +1283,11 @@ internal sealed partial class StudioWindow
         var hdrMidY = boxMin.Y + headerH * 0.5f;
         var hashW = ImGui.CalcTextSize("#").X;
         Label(parentDraw, new Vector2(MathF.Round(boxMin.X + numX + (numW - hashW) * 0.5f), hdrMidY), 20 * G, "#", Muted);
-        Label(parentDraw, new Vector2(boxMin.X + tsX, hdrMidY), sidebarW - tsX - 6 * G, "时间戳（侧边栏）", Highlight);
-        Label(parentDraw, new Vector2(boxMin.X + sidebarW + 10 * G, hdrMidY), MathF.Max(60 * G, boxW - sidebarW - actionsSpan - 32 * G), "歌词内容（直接输入，按回车下一行）", Ink);
-        var opsW = ImGui.CalcTextSize("操作").X;
-        Label(parentDraw, new Vector2(MathF.Round(boxMax.X - 10 * G - (actionsSpan + opsW) * 0.5f), hdrMidY), opsW + 6 * G, "操作", Muted);
+        Label(parentDraw, new Vector2(boxMin.X + tsX, hdrMidY), sidebarW - tsX - 6 * G, T("editor.col_ts"), Highlight);
+        Label(parentDraw, new Vector2(boxMin.X + sidebarW + 10 * G, hdrMidY), MathF.Max(60 * G, boxW - sidebarW - actionsSpan - 32 * G), T("editor.col_lyric"), Ink);
+        var opsLbl = T("editor.col_ops");
+        var opsW = ImGui.CalcTextSize(opsLbl).X;
+        Label(parentDraw, new Vector2(MathF.Round(boxMax.X - 10 * G - (actionsSpan + opsW) * 0.5f), hdrMidY), opsW + 6 * G, opsLbl, Muted);
 
         // Borderless transparent scroll region seamlessly inside the unified container.
         ImGui.SetCursorScreenPos(new Vector2(boxMin.X + 1, boxMin.Y + headerH + 1));
@@ -1331,14 +1344,14 @@ internal sealed partial class StudioWindow
                 if (isSinging)
                 {
                     if (CompactIconButton("##num", FontAwesomeIcon.Play, new Vector2(numW, frameH),
-                        $"第 {i + 1:00} 行（正在演唱）· 点击选中此行。", enabled: true, raisedBg: false))
+                        T("editor.row_singing_tip", i + 1), enabled: true, raisedBg: false))
                         lyricSelectedRow = i;
                 }
                 else
                 {
                     if (CenteredTextButton("##num", $"{i + 1:00}", new Vector2(numW, frameH), isSelected ? Warning : Muted))
                         lyricSelectedRow = i;
-                    Hint($"第 {i + 1:00} 行 · 点击选中此行，随后可在底部时间轴直接选点设定时间戳。");
+                    Hint(T("editor.row_select_tip", i + 1));
                 }
 
                 ImGui.SetCursorScreenPos(new Vector2(boxMin.X + tsX, innerY));
@@ -1361,24 +1374,24 @@ internal sealed partial class StudioWindow
                 if (ImGui.IsItemDeactivated())
                 {
                     if (editingTimeRow == i && !LyricDocument.TryParseTimestampInput(editingTimeText, out _))
-                        lyricEditorStatus = "时间戳格式示例：01:23.45、1:23 或 83.5（留空清除时间）。";
+                        lyricEditorStatus = L("editor.ts_format_err");
                     editingTimeRow = -1;
                 }
-                Hint("侧边时间戳：可直接输入 01:23.45 / 83.5，留空清除，或在底部时间轴直接选点。");
+                Hint(T("editor.ts_input_tip"));
 
                 ImGui.SetCursorScreenPos(new Vector2(boxMin.X + minusX, innerY));
                 if (CompactIconButton("##minus", FontAwesomeIcon.Minus, new Vector2(nudgeW, frameH),
-                    "本行提前 0.1 秒", enabled: row.TimeMs.HasValue, raisedBg: true) && row.TimeMs.HasValue)
+                    T("editor.row_minus100"), enabled: row.TimeMs.HasValue, raisedBg: true) && row.TimeMs.HasValue)
                     SetRowTimestampMs(i, Math.Max(0, row.TimeMs.Value - 100));
 
                 ImGui.SetCursorScreenPos(new Vector2(boxMin.X + plusX, innerY));
                 if (CompactIconButton("##plus", FontAwesomeIcon.Plus, new Vector2(nudgeW, frameH),
-                    "本行延后 0.1 秒", enabled: row.TimeMs.HasValue, raisedBg: true) && row.TimeMs.HasValue)
+                    T("editor.row_plus100"), enabled: row.TimeMs.HasValue, raisedBg: true) && row.TimeMs.HasValue)
                     SetRowTimestampMs(i, row.TimeMs.Value + 100);
 
                 ImGui.SetCursorScreenPos(new Vector2(boxMin.X + stampX, innerY));
                 if (CompactIconButton("##stamp", FontAwesomeIcon.Clock, new Vector2(stampW, frameH),
-                    ctx.Position.HasValue ? $"将第 {i + 1:00} 行时间戳设为当前播放进度 ({LyricDocument.FormatSidebarTime((int)Math.Round(ctx.Position.Value * 1000))})" : "当前未在播放",
+                    ctx.Position.HasValue ? T("editor.row_stamp_now", i + 1, LyricDocument.FormatSidebarTime((int)Math.Round(ctx.Position.Value * 1000))) : T("editor.not_playing_now"),
                     enabled: ctx.Position.HasValue, raisedBg: true) && ctx.Position.HasValue)
                     SetRowTimestampMs(i, (int)Math.Round(ctx.Position.Value * 1000.0));
 
@@ -1392,7 +1405,7 @@ internal sealed partial class StudioWindow
                 }
                 var lyricBuf = row.Text;
                 var beforeLyric = lyricBuf;
-                var enterPressed = ImGui.InputTextWithHint("##lyric", "直接输入歌词（留空为间奏）", ref lyricBuf, 512, ImGuiInputTextFlags.EnterReturnsTrue);
+                var enterPressed = ImGui.InputTextWithHint("##lyric", T("editor.row_lyric_hint"), ref lyricBuf, 512, ImGuiInputTextFlags.EnterReturnsTrue);
                 if (ImGui.IsItemActive() || ImGui.IsItemFocused())
                     lyricSelectedRow = i;
                 if (lyricBuf != beforeLyric)
@@ -1417,17 +1430,17 @@ internal sealed partial class StudioWindow
                 var actX = lyricStartX + lyricInputW + 6 * G;
                 ImGui.SetCursorScreenPos(new Vector2(actX, innerY));
                 if (CompactIconButton("##seek", FontAwesomeIcon.Play, new Vector2(frameH, frameH),
-                    row.TimeMs.HasValue && ctx.CanSeek ? $"跳播到 {LyricDocument.FormatSidebarTime(row.TimeMs)}" : "设好时间戳且支持跳播时可用",
+                    row.TimeMs.HasValue && ctx.CanSeek ? T("editor.row_seek_to", LyricDocument.FormatSidebarTime(row.TimeMs)) : T("editor.row_seek_disabled"),
                     enabled: row.TimeMs.HasValue && ctx.CanSeek, raisedBg: false) && row.TimeMs.HasValue)
                 {
                     lyricSelectedRow = i;
                     ctx.Seek?.Invoke(row.TimeMs.Value / 1000.0);
                 }
                 ImGui.SetCursorScreenPos(new Vector2(actX + frameH + 3 * G, innerY));
-                if (CompactIconButton("##insert", FontAwesomeIcon.Plus, new Vector2(frameH, frameH), "在下方插入一行", enabled: true, raisedBg: false))
+                if (CompactIconButton("##insert", FontAwesomeIcon.Plus, new Vector2(frameH, frameH), T("editor.row_insert_below"), enabled: true, raisedBg: false))
                     insertAfter = i;
                 ImGui.SetCursorScreenPos(new Vector2(actX + (frameH + 3 * G) * 2, innerY));
-                if (CompactIconButton("##delete", FontAwesomeIcon.Times, new Vector2(frameH, frameH), "删除此行", enabled: true, raisedBg: false))
+                if (CompactIconButton("##delete", FontAwesomeIcon.Times, new Vector2(frameH, frameH), T("editor.row_delete"), enabled: true, raisedBg: false))
                     deleteAt = i;
 
                 if (isSinging && scrollNow)
@@ -1467,7 +1480,7 @@ internal sealed partial class StudioWindow
             }
 
             ImGui.SetCursorScreenPos(new Vector2(lyricStartX, ImGui.GetCursorScreenPos().Y + 4 * G));
-            if (ImGui.Button("+ 添加一行歌词", new Vector2(MathF.Max(120 * G, rightEdgeX - lyricStartX), 0)))
+            if (ImGui.Button($"{T("editor.add_row_btn")}##add_lyric_row", new Vector2(MathF.Max(120 * G, rightEdgeX - lyricStartX), 0)))
             {
                 lyricDoc.Rows.Add(new LyricRow(null, ""));
                 lyricSelectedRow = lyricDoc.Rows.Count - 1;
@@ -1528,18 +1541,18 @@ internal sealed partial class StudioWindow
     {
         ImGui.SetNextWindowSize(new Vector2(460 * G, 340 * G), ImGuiCond.FirstUseEver);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10, 10) * G);
-        var open = ImGui.BeginPopup(LyricPastePopup);
+        var open = ImGui.BeginPopup(LyricPastePopup());
         ImGui.PopStyleVar();
         if (!open) return;
 
-        ImGui.TextColored(Highlight, "粘贴纯文本歌词（每行一句，无需时间戳）");
-        ImGui.TextDisabled("导入后可在侧边栏或底部时间轴为每句指定时间。");
+        ImGui.TextColored(Highlight, T("editor.paste_title"));
+        ImGui.TextDisabled(T("editor.paste_sub"));
         var inputH = MathF.Max(140 * G, ImGui.GetContentRegionAvail().Y - ImGui.GetFrameHeightWithSpacing() * 1.3f);
         ImGui.InputTextMultiline("##LyricPasteInput", ref lyricPasteBuffer, 262144, new Vector2(-1, inputH));
 
         var hasText = !string.IsNullOrWhiteSpace(lyricPasteBuffer);
         ImGui.BeginDisabled(!hasText);
-        if (Primary("替换当前内容"))
+        if (Primary($"{T("editor.paste_replace")}##paste_replace"))
         {
             var next = LyricDocument.FromPlainText(lyricPasteBuffer);
             if (next.Rows.Count > 0)
@@ -1547,13 +1560,13 @@ internal sealed partial class StudioWindow
                 lyricDoc = next;
                 lyricSelectedRow = 0;
                 lyricEditorRawMode = false;
-                lyricEditorStatus = $"已导入 {next.Rows.Count} 行纯歌词，请在时间轴或侧边栏设置时间戳。";
+                lyricEditorStatus = L("editor.paste_replaced", next.Rows.Count);
                 MarkDocumentEdited(resetTimeEdit: true);
             }
             ImGui.CloseCurrentPopup();
         }
         ImGui.SameLine();
-        if (ImGui.Button("追加到末尾"))
+        if (ImGui.Button($"{T("editor.paste_append")}##paste_append"))
         {
             var hadOnlyEmpty = lyricDoc.Rows.Count == 1 && !lyricDoc.Rows[0].TimeMs.HasValue && lyricDoc.Rows[0].Text.Length == 0;
             if (hadOnlyEmpty) lyricDoc.Rows.Clear();
@@ -1561,14 +1574,14 @@ internal sealed partial class StudioWindow
             if (added > 0)
             {
                 lyricEditorRawMode = false;
-                lyricEditorStatus = $"已追加 {added} 行纯歌词。";
+                lyricEditorStatus = L("editor.paste_appended", added);
                 MarkDocumentEdited(resetTimeEdit: true);
             }
             ImGui.CloseCurrentPopup();
         }
         ImGui.EndDisabled();
         ImGui.SameLine();
-        if (ImGui.Button("取消")) ImGui.CloseCurrentPopup();
+        if (ImGui.Button($"{T("common.cancel")}##paste_cancel")) ImGui.CloseCurrentPopup();
         ImGui.EndPopup();
     }
 
@@ -1576,43 +1589,44 @@ internal sealed partial class StudioWindow
     {
         ImGui.SetNextWindowSize(new Vector2(460 * G, 340 * G), ImGuiCond.FirstUseEver);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10, 10) * G);
-        var open = ImGui.BeginPopup(LyricImportPopup);
+        var open = ImGui.BeginPopup(LyricImportPopup());
         ImGui.PopStyleVar();
         if (!open) return;
+        if (lyricImportLang != CurrentLanguage) RefreshLyricImportLists();
 
         if (string.IsNullOrWhiteSpace(config.MusicCacheFolder))
         {
-            ImGui.TextColored(Warning, "尚未选择 DJstudio 文件夹。");
-            ImGui.TextWrapped("请先选择 DJstudio 文件夹，才能扫描已下载音乐的歌词和已编辑保存的歌词。");
-            if (Primary("选择 DJstudio 文件夹"))
+            ImGui.TextColored(Warning, T("editor.import_no_folder"));
+            ImGui.TextWrapped(T("editor.import_no_folder_desc"));
+            if (Primary($"{T("storage.select_folder")}##imp_pick_dir"))
             {
                 ImGui.CloseCurrentPopup();
                 PickStorage();
             }
             ImGui.SameLine();
-            if (ImGui.Button("关闭")) ImGui.CloseCurrentPopup();
+            if (ImGui.Button($"{T("common.close")}##imp_close_nodir")) ImGui.CloseCurrentPopup();
             ImGui.EndPopup();
             return;
         }
 
         if (lyricImportTab == 0)
         {
-            if (Primary($"下载音乐歌词 ({downloadedLyrics.Count})")) lyricImportTab = 0;
+            if (Primary($"{T("editor.tab_dl_lyrics", downloadedLyrics.Count)}##tab_dl_lyrics")) lyricImportTab = 0;
             ImGui.SameLine();
-            if (ImGui.Button($"已编辑歌词 ({savedLyrics.Count})")) lyricImportTab = 1;
+            if (ImGui.Button($"{T("editor.tab_saved_lyrics", savedLyrics.Count)}##tab_saved_lyrics")) lyricImportTab = 1;
         }
         else
         {
-            if (ImGui.Button($"下载音乐歌词 ({downloadedLyrics.Count})")) lyricImportTab = 0;
+            if (ImGui.Button($"{T("editor.tab_dl_lyrics", downloadedLyrics.Count)}##tab_dl_lyrics")) lyricImportTab = 0;
             ImGui.SameLine();
-            if (Primary($"已编辑歌词 ({savedLyrics.Count})")) lyricImportTab = 1;
+            if (Primary($"{T("editor.tab_saved_lyrics", savedLyrics.Count)}##tab_saved_lyrics")) lyricImportTab = 1;
         }
         ImGui.SameLine();
-        if (IconButton("刷新歌词列表", FontAwesomeIcon.SyncAlt, "重新扫描歌词目录", ImGui.GetFrameHeight() / G))
+        if (IconButton("refresh_lyric_list", FontAwesomeIcon.SyncAlt, T("editor.rescan_lyrics_tip"), ImGui.GetFrameHeight() / G))
             RefreshLyricImportLists();
 
         ImGui.SetNextItemWidth(-1);
-        ImGui.InputTextWithHint("##LyricImportFilter", "搜索歌名或文件名", ref lyricImportFilter, 128);
+        ImGui.InputTextWithHint("##LyricImportFilter", T("editor.filter_lyrics_hint"), ref lyricImportFilter, 128);
         ImGui.Separator();
 
         var sourceList = lyricImportTab == 0 ? downloadedLyrics : savedLyrics;
@@ -1643,14 +1657,12 @@ internal sealed partial class StudioWindow
             }
             if (shown == 0)
             {
-                ImGui.TextDisabled(lyricImportTab == 0
-                    ? "下载目录中未找到 .lrc 歌词文件（下载有歌词的在线歌曲时会自动保存同名 .lrc）。"
-                    : "DJstudio/Lyrics 目录中暂无已编辑保存的歌词。");
+                ImGui.TextDisabled(T(lyricImportTab == 0 ? "editor.no_dl_lyrics" : "editor.no_saved_lyrics"));
             }
         }
         ImGui.EndChild();
 
-        if (ImGui.Button("关闭")) ImGui.CloseCurrentPopup();
+        if (ImGui.Button($"{T("common.close")}##imp_close")) ImGui.CloseCurrentPopup();
         ImGui.EndPopup();
     }
 }

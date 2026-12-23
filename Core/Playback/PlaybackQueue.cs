@@ -80,7 +80,7 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
     private Func<CancellationToken, Task>? anchoredStop;
     private long nextId, intentVersion;
     private bool disposed, external;
-    private string? error, status;
+    private LocalizedText error, status;
 
     // A download may outlive a run. Only newer playback commands invalidate its intent.
     public long IntentVersion { get { lock (sync) return intentVersion; } }
@@ -111,12 +111,12 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
             };
             var message = preparing?.Result.Status switch
             {
-                TaskStatus.RanToCompletion => "下一首 SCD 已就绪",
-                TaskStatus.Faulted => "预生成失败，将在切歌时重试",
-                not null => "正在预生成下一首 SCD…",
-                _ => status,
+                TaskStatus.RanToCompletion => I18n.T("queue.scd_ready"),
+                TaskStatus.Faulted => I18n.T("queue.scd_failed"),
+                not null => I18n.T("queue.scd_preparing"),
+                _ => status.IsEmpty ? null : status.Resolve(),
             };
-            return new(state, mode, current?.Item, [..entries], error, message, order, external,
+            return new(state, mode, current?.Item, [..entries], error.IsEmpty ? null : error.Resolve(), message, order, external,
                 current?.Interrupted == true, current?.Id ?? 0);
         }
     }
@@ -322,11 +322,11 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
             if (mode != PlaybackMode.Anchored || anchoredStop is not { } disable) return;
             var active = cleanup = new CancellationTokenSource();
             var preceding = worker;
-            error = null;
-            status = "正在停用动作替换…";
+            error = LocalizedText.Empty;
+            status = I18n.L("action.disabling");
             worker = Task.Run(async () =>
             {
-                string? failure = null;
+                LocalizedText failure = default;
                 try
                 {
                     await preceding.ConfigureAwait(false);
@@ -334,14 +334,14 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
                     await disable(active.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (active.IsCancellationRequested) { }
-                catch (Exception ex) { failure = $"停用动作替换失败：{ex.Message}"; }
+                catch (Exception ex) { failure = I18n.L("queue.disable_failed", ex.Message); }
                 lock (sync)
                 {
                     if (cleanup == active)
                     {
                         cleanup = null;
                         error = failure;
-                        status = failure == null ? "已停用后续动作替换。" : null;
+                        status = failure.IsEmpty ? I18n.L("queue.disabled_done") : LocalizedText.Empty;
                     }
                     active.Dispose();
                 }
@@ -395,7 +395,7 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
             lock (sync) if (current == run) run.Epoch++;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception ex) { lock (sync) if (current == run) error = $"调整进度失败：{ex.Message}"; }
+        catch (Exception ex) { lock (sync) if (current == run) error = I18n.L("queue.seek_failed", ex.Message); }
     }
 
     public void Remove(long id)
@@ -596,13 +596,13 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
             {
                 if (current == run)
                 {
-                    error = failure ?? error;
-                    status = null;
+                    if (failure != null) error = failure;
+                    status = LocalizedText.Empty;
                     if (interrupted)
                     {
                         CancelPreparation();
                         run.Interrupted = true;
-                        status = "未能确认音轨继续播放，队列已暂停。可重播当前曲目或切歌。";
+                        status = I18n.L("queue.paused_unconfirmed");
                     }
                     else
                     {

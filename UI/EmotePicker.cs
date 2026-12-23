@@ -3,12 +3,13 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
 using Dalamud.Plugin.Services;
 using DJstudio.Game;
+using static DJstudio.Core.I18n;
 
 namespace DJstudio.UI;
 
 internal sealed class EmotePicker(EmoteCatalog catalog, ITextureProvider textures, CancellationToken lifetime)
 {
-    private const string Popup = "选择表情##DJstudioEmotes";
+    private static string Popup => $"{T("picker.emote_title")}###DJstudioEmotes";
     private IReadOnlyList<EmoteChoice>? entries;
     private Task<IReadOnlyList<EmoteChoice>>? loading;
     private string query = "";
@@ -43,14 +44,14 @@ internal sealed class EmotePicker(EmoteCatalog catalog, ITextureProvider texture
             focusSearch = false;
         }
         ImGui.SetNextItemWidth(-1);
-        ImGui.InputTextWithHint("##EmoteSearch", "搜索表情名称、/指令或 ID", ref query, 256);
+        ImGui.InputTextWithHint("##EmoteSearch", T("picker.emote_hint"), ref query, 256);
         if (loading is not null)
-            ImGui.TextDisabled("正在读取表情…");
+            ImGui.TextDisabled(T("picker.emote_loading"));
         if (error is not null)
             ImGui.TextWrapped(error);
 
         EmoteChoice? selected = null;
-        if (ImGui.BeginChild("表情结果", new Vector2(0, -ImGui.GetFrameHeightWithSpacing())))
+        if (ImGui.BeginChild("##emote_results", new Vector2(0, -ImGui.GetFrameHeightWithSpacing())))
         {
             var search = query.Trim();
             var count = 0;
@@ -78,10 +79,10 @@ internal sealed class EmotePicker(EmoteCatalog catalog, ITextureProvider texture
                 ImGui.PopID();
             }
             if (count == 0 && entries is not null)
-                ImGui.TextDisabled("没有匹配的表情。");
+                ImGui.TextDisabled(T("picker.emote_none"));
         }
         ImGui.EndChild();
-        if (ImGui.Button("关闭") || selected is not null)
+        if (ImGui.Button($"{T("common.close")}##close_emotes") || selected is not null)
             ImGui.CloseCurrentPopup();
         ImGui.EndPopup();
         return selected;

@@ -31,7 +31,7 @@ public static partial class LyricStorage
                 result.Append(rune.ToString());
         }
         var clean = result.ToString().Trim(' ', '.');
-        if (clean.Length == 0) return "未命名歌词";
+        if (clean.Length == 0) return I18n.T("lyric.untitled");
         var device = clean.Split('.', 2)[0].TrimEnd().ToUpperInvariant();
         if (device is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" ||
             (device.Length == 4 && device[..3] is "COM" or "LPT" && "0123456789¹²³".Contains(device[3])))
@@ -42,11 +42,11 @@ public static partial class LyricStorage
     public static string ResolveSavePath(string storageFolder, string fileName)
     {
         if (string.IsNullOrWhiteSpace(storageFolder))
-            throw new InvalidOperationException("请先在设置中选择 DJstudio 文件夹。");
+            throw new InvalidOperationException(I18n.T("lyric.err_need_folder"));
         var dir = Path.GetFullPath(MusicStorage.LyricsDirectory(storageFolder));
         var destination = Path.GetFullPath(Path.Combine(dir, SanitizeFileName(fileName) + ".lrc"));
         if (!IsPathUnderDirectory(dir, destination))
-            throw new IOException("歌词保存路径超出了 DJstudio 歌词目录。");
+            throw new IOException(I18n.T("lyric.err_outside_dir"));
         return destination;
     }
 
@@ -65,14 +65,14 @@ public static partial class LyricStorage
     public static string LoadText(string path)
     {
         if (string.IsNullOrWhiteSpace(path) || !path.EndsWith(".lrc", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("请选择 .lrc 歌词文件。");
+            throw new InvalidDataException(I18n.T("lyric.err_need_lrc"));
         var full = Path.GetFullPath(path);
         var info = new FileInfo(full);
-        if (!info.Exists) throw new FileNotFoundException("找不到指定的歌词文件。", full);
+        if (!info.Exists) throw new FileNotFoundException(I18n.T("lyric.err_file_missing"), full);
         if ((info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-            throw new IOException("不能读取目录或符号链接文件。");
+            throw new IOException(I18n.T("lyric.err_symlink_or_dir"));
         if (info.Length > MaxBytes)
-            throw new InvalidDataException("歌词文件超过 1 MiB。");
+            throw new InvalidDataException(I18n.T("lyric.err_file_too_large"));
         var bytes = File.ReadAllBytes(full);
         using var reader = new StreamReader(new MemoryStream(bytes), Utf8Strict, detectEncodingFromByteOrderMarks: true);
         return NormalizeLineEndings(reader.ReadToEnd());
@@ -81,18 +81,18 @@ public static partial class LyricStorage
     public static string Save(string storageFolder, string fileName, string content)
     {
         if (string.IsNullOrWhiteSpace(storageFolder))
-            throw new InvalidOperationException("请先在设置中选择 DJstudio 文件夹。");
+            throw new InvalidOperationException(I18n.T("lyric.err_need_folder"));
         var normalized = NormalizeLineEndings(content ?? "");
         _ = TimedLyrics.Parse(normalized);
         var bytes = Utf8Strict.GetBytes(normalized);
         if (bytes.Length > MaxBytes)
-            throw new InvalidDataException("歌词内容超过 1 MiB。");
+            throw new InvalidDataException(I18n.T("lyric.err_content_too_large"));
 
         MusicStorage.EnsureLyricsDirectory(storageFolder);
         var dir = Path.GetFullPath(MusicStorage.LyricsDirectory(storageFolder));
         var destination = ResolveSavePath(storageFolder, fileName);
         if (File.Exists(destination) && (File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0)
-            throw new IOException("目标歌词文件是符号链接，拒绝覆盖。");
+            throw new IOException(I18n.T("lyric.err_target_symlink"));
 
         var temp = Path.Combine(dir, $".{Guid.NewGuid():N}.tmp");
         try
@@ -117,8 +117,8 @@ public static partial class LyricStorage
     {
         if (string.IsNullOrWhiteSpace(storageFolder)) return [];
         var list = new List<LyricFileEntry>();
-        ScanDirectory(MusicStorage.DownloadDirectory(storageFolder, true), "GD音乐台", stripDownloadSuffix: true, list);
-        ScanDirectory(MusicStorage.DownloadDirectory(storageFolder, false), "其他音源", stripDownloadSuffix: true, list);
+        ScanDirectory(MusicStorage.DownloadDirectory(storageFolder, true), I18n.T("lyric.group_gd"), stripDownloadSuffix: true, list);
+        ScanDirectory(MusicStorage.DownloadDirectory(storageFolder, false), I18n.T("lyric.group_other"), stripDownloadSuffix: true, list);
         list.Sort((a, b) =>
         {
             var cmp = b.LastWriteUtc.CompareTo(a.LastWriteUtc);
@@ -131,7 +131,7 @@ public static partial class LyricStorage
     {
         if (string.IsNullOrWhiteSpace(storageFolder)) return [];
         var list = new List<LyricFileEntry>();
-        ScanDirectory(MusicStorage.LyricsDirectory(storageFolder), "DJstudio 歌词", stripDownloadSuffix: false, list);
+        ScanDirectory(MusicStorage.LyricsDirectory(storageFolder), I18n.T("lyric.group_saved"), stripDownloadSuffix: false, list);
         list.Sort((a, b) =>
         {
             var cmp = b.LastWriteUtc.CompareTo(a.LastWriteUtc);

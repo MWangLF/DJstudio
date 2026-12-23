@@ -8,6 +8,7 @@ using Dalamud.Interface.Textures.TextureWraps;
 using DJstudio.Core.Lyrics;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
+using static DJstudio.Core.I18n;
 using static DJstudio.UI.StudioStyle;
 
 namespace DJstudio.UI;
@@ -292,8 +293,8 @@ internal sealed partial class StudioWindow
         if (titles.TryGetLiveLyrics(previewLyricsEffectiveFile, out var live) && live != null)
         {
             previewLyricsUsingLive = true;
-            var name = previewLyricsEffectiveFile != null ? Path.GetFileName(previewLyricsEffectiveFile) : "实时草稿";
-            statusLabel = $"实时编辑 · {name}";
+            var name = previewLyricsEffectiveFile != null ? Path.GetFileName(previewLyricsEffectiveFile) : T("preview.live_draft");
+            statusLabel = T("preview.live_status", name);
             return live;
         }
         previewLyricsUsingLive = false;
@@ -312,8 +313,8 @@ internal sealed partial class StudioWindow
                 return line.Text;
         }
         if (ctx.Track != null)
-            return lyricPreviewOpen ? "点击收起歌词预览" : $"展开歌词 · {SongName(ctx.Track)}";
-        return fallbackStatus.Length > 0 ? fallbackStatus : "展开歌词预览";
+            return lyricPreviewOpen ? T("preview.click_collapse") : T("preview.expand_track", SongName(ctx.Track));
+        return fallbackStatus.Length > 0 ? fallbackStatus : T("preview.expand_default");
     }
 
     private void DrawExpandedLyricPane(Vector2 cardMin, Vector2 paneBottomRight, float expandAlpha)
@@ -380,23 +381,25 @@ internal sealed partial class StudioWindow
         var x = min.X + 12 * G;
         ImGui.SetCursorScreenPos(new Vector2(x, midY - frameH * 0.5f));
         if (CompactIconButton("##LyricPreviewCollapse", FontAwesomeIcon.ChevronDown, new Vector2(frameH, frameH),
-            "收起回到主页", enabled: true, raisedBg: true))
+            T("preview.collapse_tip"), enabled: true, raisedBg: true))
             ToggleLyricPreview();
         x += frameH + 10 * G;
 
         Bars(draw, new Vector2(x + 10 * G, midY), 0.85f);
         x += 26 * G;
 
-        Label(draw, new Vector2(x, midY), 68 * G, "歌词预览", WithAlpha(Ink, alpha));
-        x += 64 * G;
+        var headerTitle = T("preview.header_title");
+        var headerTitleW = MathF.Ceiling(ImGui.CalcTextSize(headerTitle).X + 4 * G);
+        Label(draw, new Vector2(x, midY), headerTitleW, headerTitle, WithAlpha(Ink, alpha));
+        x += headerTitleW + 6 * G;
 
         draw.AddLine(new Vector2(x, min.Y + 13 * G), new Vector2(x, max.Y - 13 * G), ImGui.GetColorU32(WithAlpha(Edge, alpha)));
         x += 10 * G;
 
         // Right controls: unified text-only toggle buttons (gray when inactive, purple border + purple text when active).
-        var editLabel = "实时编辑";
+        var editLabel = T("preview.btn_edit");
         var styleLabel = CurrentStyleButtonLabel();
-        var floatLabel = "悬浮歌词";
+        var floatLabel = T("preview.btn_floating");
         var editW = MathF.Round(ImGui.CalcTextSize(editLabel).X + 20 * G);
         var styleW = MathF.Round(ImGui.CalcTextSize(styleLabel).X + 20 * G);
         var floatW = MathF.Round(ImGui.CalcTextSize(floatLabel).X + 20 * G);
@@ -411,18 +414,16 @@ internal sealed partial class StudioWindow
         var statusAvail = floatX - x - 12 * G;
         if (statusAvail > 36 * G)
         {
-            var rawInfo = lyricStatus.Length > 0 ? lyricStatus : (previewLyricsUsingLive ? "实时编辑中" : "预览模式");
+            var rawInfo = lyricStatus.Length > 0 ? lyricStatus : T(previewLyricsUsingLive ? "preview.status_live" : "preview.status_mode");
             var info = DownloadSuffixRegex.Replace(rawInfo, "");
             Label(draw, new Vector2(MathF.Round(x), MathF.Round(midY)), statusAvail, info, WithAlpha(previewLyricsUsingLive ? Highlight : Muted, alpha));
         }
 
-        // 1. 「悬浮歌词」 toggle button.
+        // 1. Floating lyrics toggle button.
         ImGui.SetCursorScreenPos(new Vector2(floatX, btnY));
         if (HeaderToggleButton(floatLabel, "FloatingLyricReserve", floatW, frameH, config.FloatingLyricsEnabled))
             ToggleFloatingLyrics();
-        Hint(config.FloatingLyricsEnabled
-            ? "关闭悬浮歌词（可在「歌词称号 → 悬浮歌词设置」调整字体、排版、配色与锁定状态）。"
-            : "开启悬浮歌词，独立显示在游戏画面上（支持锁定点击穿透、总在最前及自定义配色）。");
+        Hint(T(config.FloatingLyricsEnabled ? "preview.floating_off_hint" : "preview.floating_on_hint"));
 
         // 2. Style picker toggle button (text only, no icon).
         var stylePos = new Vector2(styleX, btnY);
@@ -430,9 +431,9 @@ internal sealed partial class StudioWindow
         ImGui.SetCursorScreenPos(stylePos);
         if (HeaderToggleButton(styleLabel, "LyricStylePicker", styleW, frameH, lyricStylePopoverOpen))
             lyricStylePopoverOpen = !lyricStylePopoverOpen;
-        Hint("切换排版模式（标准 / 黑胶 / 歌词）与视觉样式（光影黑胶 / 全屏封面）。");
+        Hint(T("preview.style_hint"));
 
-        // 3. 「实时编辑」 toggle button (opens/closes secondary editor window).
+        // 3. Live editor toggle button (opens/closes secondary editor window).
         ImGui.SetCursorScreenPos(new Vector2(editX, btnY));
         if (HeaderToggleButton(editLabel, "JumpLyricEditor", editW, frameH, LyricEditor.IsOpen))
         {
@@ -440,7 +441,7 @@ internal sealed partial class StudioWindow
             if (LyricEditor.IsOpen) CloseLyricEditor();
             else OpenLyricEditor();
         }
-        Hint("打开或关闭「实时歌词编辑器」二级窗口，修改内容会实时同步到此预览页与 Honorific 称号。");
+        Hint(T("preview.edit_hint"));
     }
 
     private static bool HeaderToggleButton(string label, string id, float width, float height, bool active)
@@ -462,9 +463,9 @@ internal sealed partial class StudioWindow
 
     private string CurrentStyleButtonLabel()
     {
-        if (config.LyricPreviewLayout == LyricPreviewLayout.Lyrics) return "歌词";
-        var layoutName = config.LyricPreviewLayout == LyricPreviewLayout.Vinyl ? "黑胶" : "标准";
-        var styleName = config.LyricPreviewStyle == LyricPreviewStyle.FullCover ? "全屏封面" : "光影黑胶";
+        if (config.LyricPreviewLayout == LyricPreviewLayout.Lyrics) return T("preview.layout_lyrics");
+        var layoutName = T(config.LyricPreviewLayout == LyricPreviewLayout.Vinyl ? "preview.layout_vinyl" : "preview.layout_standard");
+        var styleName = T(config.LyricPreviewStyle == LyricPreviewStyle.FullCover ? "preview.style_fullcover" : "preview.style_ambient");
         return $"{layoutName} · {styleName}";
     }
 
@@ -824,7 +825,7 @@ internal sealed partial class StudioWindow
 
         var liveText = activeLine >= 0 && lyrics != null && activeLine < lyrics.Lines.Count
             ? lyrics.Lines[activeLine].Text
-            : ctx.Track != null ? $"♪ {ctx.Title}" : "暂未播放歌曲";
+            : ctx.Track != null ? $"♪ {ctx.Title}" : T("preview.no_track");
 
         // Live single-line lyric pill at bottom.
         var maxPillW = MathF.Min(520 * G, bodyW * 0.82f);
@@ -882,7 +883,7 @@ internal sealed partial class StudioWindow
         // Song Header (title + source badge + artist/detail, gliding cleanly between exact resting anchors).
         var titleScale = LyricLargeFontScale;
         var (titleSize, titleFontSize) = MeasureCrispText(ctx.Title, titleScale);
-        var tagText = ctx.Track?.Online != null ? (ctx.Track.Online.Platform.Length > 0 ? ctx.Track.Online.Platform : "在线音源") : ctx.ModeLabel;
+        var tagText = ctx.Track?.Online != null ? (ctx.Track.Online.Platform.Length > 0 ? ctx.Track.Online.Platform : T("preview.online_source")) : ctx.ModeLabel;
         var tagW = MathF.Round(ImGui.CalcTextSize(tagText).X + 14 * G);
         var tagGap = MathF.Round(10 * G);
         var stdTitleDrawW = MathF.Max(60 * G, stdColW - tagW - 12 * G);
@@ -932,9 +933,7 @@ internal sealed partial class StudioWindow
 
         if (lyrics is not { Lines.Count: > 0 })
         {
-            var emptyText = ctx.Track == null
-                ? "播放一首歌曲即可在此实时预览同步歌词"
-                : "当前曲目暂无同步歌词";
+            var emptyText = T(ctx.Track == null ? "preview.empty_play" : "preview.empty_none");
             var emptyY = MathF.Round(viewMin.Y + viewH * 0.42f);
             var emptyW = ImGui.CalcTextSize(emptyText).X;
             var stdEmptyX = stdColLeft;
@@ -942,12 +941,13 @@ internal sealed partial class StudioWindow
             var emptyX = float.Lerp(stdEmptyX, lrcEmptyX, centerMix) + slideX;
             DrawCrispText(draw, new Vector2(emptyX, emptyY - MathF.Round(ImGui.GetFontSize() * 0.5f)), colW, emptyText, WithAlpha(Muted, alpha), 1f, allowShadow: true);
 
-            var btnW = MathF.Round(148 * G);
+            var openEditorLbl = T("preview.open_editor_btn");
+            var btnW = MathF.Round(MathF.Max(148 * G, ImGui.CalcTextSize(openEditorLbl).X + 24 * G));
             var stdBtnX = stdColLeft;
             var lrcBtnX = MathF.Round(lrcColLeft + (lrcColW - btnW) * 0.5f);
             var btnX = float.Lerp(stdBtnX, lrcBtnX, centerMix) + slideX;
             ImGui.SetCursorScreenPos(new Vector2(btnX, emptyY + 18 * G));
-            if (!popoverBlocksHover && ImGui.Button("打开实时歌词编辑器##PreviewEmptyEdit", new Vector2(btnW, 0)))
+            if (!popoverBlocksHover && ImGui.Button($"{openEditorLbl}##PreviewEmptyEdit", new Vector2(btnW, 0)))
                 OpenLyricEditor();
             return;
         }
@@ -1089,7 +1089,7 @@ internal sealed partial class StudioWindow
 
     private void DrawLyricStylePopover(ImDrawListPtr draw, Vector2 cardMin, Vector2 paneBottomRight, float alpha)
     {
-        var popW = 312 * G;
+        var popW = 336 * G;
         var isLyrics = config.LyricPreviewLayout == LyricPreviewLayout.Lyrics;
         var popH = MathF.Round(stylePopoverHeightAnim.Current * G);
         var slideY = (1f - stylePopoverAnim.Current) * -6 * G;
@@ -1119,19 +1119,21 @@ internal sealed partial class StudioWindow
         var y = popMin.Y + pad;
         var innerW = popW - pad * 2;
 
-        Label(draw, new Vector2(x, y + 7 * G), 120 * G, "排版模式", WithAlpha(Muted, alpha));
-        Label(draw, new Vector2(popMax.X - pad - 110 * G, y + 7 * G), 110 * G, "DJstudio 歌词预览", WithAlpha(Highlight, alpha));
+        var brandLbl = T("preview.popover_brand");
+        var brandW = MathF.Min(innerW * 0.58f, ImGui.CalcTextSize(brandLbl).X + 4 * G);
+        Label(draw, new Vector2(x, y + 7 * G), innerW - brandW - 6 * G, T("preview.popover_layout"), WithAlpha(Muted, alpha));
+        Label(draw, new Vector2(popMax.X - pad - brandW, y + 7 * G), brandW, brandLbl, WithAlpha(Highlight, alpha));
         y += 22 * G;
 
-        // 3 Layout wireframe cards: 标准 / 黑胶 / 歌词.
+        // 3 Layout wireframe cards: Standard / Vinyl / Lyrics.
         var cardGap = 8 * G;
         var lw = MathF.Floor((innerW - cardGap * 2) / 3f);
         var lh = 64 * G;
         ReadOnlySpan<(LyricPreviewLayout Mode, string Name)> layouts =
         [
-            (LyricPreviewLayout.Standard, "标准"),
-            (LyricPreviewLayout.Vinyl, "黑胶"),
-            (LyricPreviewLayout.Lyrics, "歌词"),
+            (LyricPreviewLayout.Standard, T("preview.layout_standard")),
+            (LyricPreviewLayout.Vinyl, T("preview.layout_vinyl")),
+            (LyricPreviewLayout.Lyrics, T("preview.layout_lyrics")),
         ];
 
         var mouse = ImGui.GetMousePos();
@@ -1187,8 +1189,10 @@ internal sealed partial class StudioWindow
         draw.AddLine(new Vector2(x, y), new Vector2(popMax.X - pad, y), ImGui.GetColorU32(WithAlpha(Edge, alpha)));
         y += 10 * G;
 
-        Label(draw, new Vector2(x, y + 7 * G), 120 * G, "视觉样式", WithAlpha(Muted, alpha));
-        Label(draw, new Vector2(popMax.X - pad - 100 * G, y + 7 * G), 100 * G, "标准 / 黑胶可用", WithAlpha(Muted, alpha));
+        var availLbl = T("preview.popover_style_avail");
+        var availW = MathF.Min(innerW * 0.58f, ImGui.CalcTextSize(availLbl).X + 4 * G);
+        Label(draw, new Vector2(x, y + 7 * G), innerW - availW - 6 * G, T("preview.popover_style"), WithAlpha(Muted, alpha));
+        Label(draw, new Vector2(popMax.X - pad - availW, y + 7 * G), availW, availLbl, WithAlpha(Muted, alpha));
         y += 22 * G;
 
         if (isLyrics)
@@ -1206,9 +1210,9 @@ internal sealed partial class StudioWindow
             var textMaxW = MathF.Max(20 * G, innerW - 20 * G);
             draw.PushClipRect(noteMin + new Vector2(2, 2), noteMax - new Vector2(2, 2), true);
             DrawCrispText(draw, new Vector2(textX, textTop), textMaxW,
-                "纯歌词居中排版，不区分黑胶与全屏封面，", WithAlpha(Muted, alpha), 1f, allowShadow: false);
+                T("preview.popover_lyrics_note1"), WithAlpha(Muted, alpha), 1f, allowShadow: false);
             DrawCrispText(draw, new Vector2(textX, textTop + MathF.Round(lineH) + lineGap), textMaxW,
-                "中间背景仍会自动跟随封面主色调。", WithAlpha(Muted, alpha), 1f, allowShadow: false);
+                T("preview.popover_lyrics_note2"), WithAlpha(Muted, alpha), 1f, allowShadow: false);
             draw.PopClipRect();
         }
         else
@@ -1217,8 +1221,8 @@ internal sealed partial class StudioWindow
             var sh = MathF.Max(40 * G, popMax.Y - pad - y);
             ReadOnlySpan<(LyricPreviewStyle Style, string Name)> styles =
             [
-                (LyricPreviewStyle.AmbientVinyl, "光影黑胶"),
-                (LyricPreviewStyle.FullCover, "全屏封面"),
+                (LyricPreviewStyle.AmbientVinyl, T("preview.style_ambient")),
+                (LyricPreviewStyle.FullCover, T("preview.style_fullcover")),
             ];
             var tex = cover.Texture;
             var ambDeep = Vector4.Lerp(Panel, new Vector4(ambientRAnim.Current * 0.42f, ambientGAnim.Current * 0.42f, ambientBAnim.Current * 0.42f, 1f), 0.55f);
