@@ -424,7 +424,7 @@
   "library.pick_folder_title": "选择曲库目录",
   "library.rescan_tip": "刷新曲库与下载目录",
   "library.row_action_local": "双击播放 · 拖动排序",
-  "library.row_action_online": "双击下载并播放",
+  "library.row_action_online": "双击播放",
   "library.row_hint_suffix": "右键操作 · {0}",
   "library.scan_folder": "扫描文件夹",
   "library.scanning": "正在扫描文件夹…",

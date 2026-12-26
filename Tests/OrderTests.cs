@@ -125,7 +125,8 @@ internal static class OrderTests
         queue.SetOrder(PlayOrder.RepeatOne);
         Check(queue.PlayQueued(items[0].Id), "select during repeat one");
         await Until(() => anchor.Plays.Last() is { Track: "B", Loop: true });
-        Check(queue.Snapshot().Entries.Length == 3 && queue.Snapshot().Entries.All(x => x.Played) && anchor.Plays.Last().Prepared == null, "manual selection applies single repeat");
+        Check(queue.Snapshot().Entries.Length == 2 && queue.Snapshot().Entries.All(x => x.Played) &&
+            !queue.Contains(Song("A")) && anchor.Plays.Last().Prepared == null, "manual selection applies single repeat without keeping unqueued PlayNow track");
     }
 
     private static async Task CheckIntent()
@@ -167,7 +168,7 @@ internal static class OrderTests
         queue.Enqueue(Song("C"));
         version = queue.IntentVersion;
         Check(!queue.TryPlayNow(download, version) && !queue.PlayQueued(queue.Snapshot().Entries[0].Id) &&
-            queue.IntentVersion == version && queue.Snapshot() is { Current: null, Entries.Length: 4 }, "external player rejects selection");
+            queue.IntentVersion == version && queue.Snapshot() is { Current: null, Entries.Length: 2 }, "external player rejects selection and keeps only queued entries");
         Invalidates(() => queue.EnableAnchored(new Anchor()));
         Invalidates(queue.DisableAnchored);
         queue.Dispose();
@@ -331,12 +332,82 @@ internal static class OrderTests
         Console.WriteLine("PASS: guarded current menu pause, resume, stop, remove, anchored preparation and last-track cleanup");
     }
 
+    private static async Task CheckManualOnlyQueue()
+    {
+        var sessions = new ConcurrentQueue<Session>();
+        using var queue = new PlaybackQueue((_, _) =>
+        {
+            var session = new Session();
+            sessions.Enqueue(session);
+            return Task.FromResult<IPlaybackSession>(session);
+        });
+
+        // Direct PlayNow does not add to queue; switching drops the unqueued track cleanly.
+        queue.PlayNow(Song("T1"));
+        await Until(() => queue.LocalPosition()?.Track.Id == "T1");
+        var snap = queue.Snapshot();
+        Check(snap is { Current.Id: "T1", PinnedItem: null, Count: 0, Entries.Length: 0, HasNext: false } &&
+            !queue.Contains(Song("T1")), "direct PlayNow stays out of queue");
+
+        queue.PlayNow(Song("T2"));
+        await Until(() => queue.LocalPosition()?.Track.Id == "T2");
+        snap = queue.Snapshot();
+        Check(snap is { Current.Id: "T2", PinnedItem: null, Count: 0, Entries.Length: 0 } &&
+            !queue.Contains(Song("T1")) && !queue.Contains(Song("T2")), "switching away from unqueued track leaves queue empty");
+
+        // Stopping an unqueued track does not leave it in the queue.
+        queue.Stop();
+        Check(queue.Snapshot() is { State: PlaybackState.Idle, Current: null, Count: 0, Entries.Length: 0 },
+            "stop does not keep unqueued track in queue");
+
+        // RepeatAll with an empty queue does not loop or report HasNext for an unqueued track.
+        queue.SetOrder(PlayOrder.RepeatAll);
+        queue.PlayNow(Song("T3"));
+        await Until(() => queue.LocalPosition()?.Track.Id == "T3");
+        Check(queue.Snapshot() is { Current.Id: "T3", Count: 0, HasNext: false }, "RepeatAll does not treat unqueued track as queue");
+        sessions.Last().Done.SetResult();
+        await Until(() => queue.Snapshot().State == PlaybackState.Idle);
+        Check(queue.Snapshot() is { Count: 0, Entries.Length: 0 }, "unqueued track finishing under RepeatAll does not enter queue");
+
+        // RepeatOne still repeats an unqueued track without adding it to the queue.
+        queue.SetOrder(PlayOrder.RepeatOne);
+        queue.PlayNow(Song("T4"));
+        await Until(() => queue.LocalPosition()?.Track.Id == "T4");
+        var t4Run = queue.LocalPosition()!.Id;
+        sessions.Last().Done.SetResult();
+        await Until(() => queue.LocalPosition() is { Track.Id: "T4" } pos && pos.Id != t4Run);
+        Check(queue.Snapshot() is { Current.Id: "T4", PinnedItem: null, Count: 0, Entries.Length: 0 } && !queue.Contains(Song("T4")),
+            "RepeatOne loops unqueued track without adding it to queue");
+
+        // Manually enqueuing the currently playing unqueued track promotes it to pinned without restarting playback.
+        var promotedRun = queue.LocalPosition()!.Id;
+        Check(queue.Enqueue(Song("T4")), "manual enqueue of currently playing unqueued track succeeds");
+        Check(queue.LocalPosition()?.Id == promotedRun && queue.Contains(Song("T4")) &&
+            queue.Snapshot() is { Current.Id: "T4", PinnedItem.Track.Id: "T4", Count: 1, Entries.Length: 0 },
+            "promoting active track pins it without interrupting playback");
+
+        // Playing another unqueued track keeps manually enqueued T4 in queue, and switching back drops the unqueued track.
+        queue.SetOrder(PlayOrder.Sequential);
+        queue.PlayNow(Song("Temp"));
+        await Until(() => queue.LocalPosition()?.Track.Id == "Temp");
+        Check(queue.Snapshot() is { Current.Id: "Temp", PinnedItem: null, Count: 1 } &&
+            queue.Snapshot().Entries.Select(x => x.Track.Id).SequenceEqual(["T4"]) && !queue.Contains(Song("Temp")),
+            "manually enqueued track remains in queue while unqueued track plays");
+        queue.Next();
+        await Until(() => queue.LocalPosition()?.Track.Id == "T4");
+        Check(queue.Snapshot() is { Current.Id: "T4", PinnedItem.Track.Id: "T4", Count: 1, Entries.Length: 0 } &&
+            !queue.Contains(Song("Temp")), "next switches to queued track and drops unqueued track");
+
+        Console.WriteLine("PASS: manual-only queue excludes direct PlayNow tracks on switch/stop/finish and supports promotion");
+    }
+
     public static async Task RunAsync()
     {
         foreach (var order in new[] { PlayOrder.Sequential, PlayOrder.Shuffle, PlayOrder.RepeatAll }) await CheckRotation(order);
         Console.WriteLine("PASS: anchored queue pinning, prepared transitions, finite rounds and repeat all");
         await CheckUniqueTracks();
         await CheckCurrentActions();
+        await CheckManualOnlyQueue();
         await CheckSelection();
         await CheckAnchoredSelection();
         await CheckEnqueueAt();
@@ -393,7 +464,7 @@ internal static class OrderTests
         Check(second is { Track: "C", Loop: false, Prepared: "C" }, "prepared item follows reorder");
         second.Done.SetResult(AnchoredOutcome.Interrupted);
         await Until(() => queue.Snapshot().Interrupted);
-        Check(queue.Snapshot() is { State: PlaybackState.Paused, Current.Id: "C", Entries.Length: 2 }, "anchor interruption retains current");
+        Check(queue.Snapshot() is { State: PlaybackState.Paused, Current.Id: "C", Entries.Length: 1 } && !queue.Contains(Song("A")), "anchor interruption retains current without keeping unqueued track");
         queue.SetOrder(PlayOrder.RepeatOne);
         Check(anchor.Plays.Count == 2, "no restart while interrupted");
         queue.TogglePause();

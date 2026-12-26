@@ -112,7 +112,7 @@ internal sealed partial class StudioWindow
             if (previousClick == row && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
             {
                 previousClick = null;
-                PlayRow(row, downloadFirst: row.List == SongList.Online);
+                PlayRow(row);
             }
             else
             {
@@ -152,7 +152,7 @@ internal sealed partial class StudioWindow
         }
     }
 
-    private void PlayRow(SongRow row, bool downloadFirst = false)
+    private void PlayRow(SongRow row)
     {
         if (state.External)
         {
@@ -160,8 +160,7 @@ internal sealed partial class StudioWindow
             return;
         }
         actionTrack = null;
-        if (downloadFirst) RequestDownload(row.Track, true);
-        else if (row.List == SongList.Queue) playback.PlayQueued(row.QueueId);
+        if (row.List == SongList.Queue) playback.PlayQueued(row.QueueId);
         else playback.PlayNow(row.Track);
     }
 
@@ -171,6 +170,7 @@ internal sealed partial class StudioWindow
         var track = row.Track;
         var queued = row.List == SongList.Queue;
         var pinned = queued && row.QueueId == state.CurrentItem?.Id;
+        var pinnedInQueue = pinned && state.CurrentItem is { InQueue: true };
         var index = queued && !pinned ? Array.FindIndex(state.Entries, q => q.Id == row.QueueId) : -1;
         if (queued && (menuRunId != (pinned ? state.RunId : 0) || !pinned && index < 0))
             return false;
@@ -188,6 +188,8 @@ internal sealed partial class StudioWindow
             var nextRun = menuRunId;
             menuEntries.Add(new(T("player.btn_next"), state.HasNext, false, null, () => playback.Next(nextRun)));
             menuEntries.Add(new(T("player.btn_stop"), true, false, null, () => playback.Stop(nextRun)));
+            if (!pinnedInQueue)
+                menuEntries.Add(new(T("menu.enqueue"), true, false, null, () => playback.Enqueue(track)));
         }
         else
         {
@@ -209,7 +211,7 @@ internal sealed partial class StudioWindow
         menuEntries.Add(new(bound ? T("menu.unbind_lyrics") : T("menu.bind_lyrics"), true, false, bound ? file : null, () => EditLyricBinding(key, bound)));
         if (track.Online != null)
             menuEntries.Add(new(T("menu.download"), import == null && download == null, false, null, () => RequestDownload(track, false)));
-        if (queued)
+        if (queued && (!pinned || pinnedInQueue))
         {
             menuEntries.Add(new("", false, true));
             if (!pinned)

@@ -457,12 +457,11 @@ static async Task CheckAnchoredQueue()
     // 7. Restore local playback while preserving upcoming queue.
     player.Enqueue(TrackNamed("BackLocal"));
     var retained = player.Snapshot().Entries;
-    Require(retained.Select(x => x.Track.Id).SequenceEqual(["CancelOnStop", "BackLocal", "Q1", "SlowA", "Q2"]),
-        "stop unpins the current track and enqueue precedes played items");
+    Require(retained.Select(x => x.Track.Id).SequenceEqual(["BackLocal", "Q1", "Q2"]),
+        "stop drops unqueued track and enqueue precedes played items");
     player.DisableAnchored();
     Require(player.Snapshot().Mode == PlaybackMode.Local && player.Snapshot().Entries.SequenceEqual(retained),
         "switch back to local preserves upcoming");
-    player.Remove(retained[0].Id);
     player.Next();
     await WaitFor(() => localSessions.ContainsKey("BackLocal") && player.Snapshot().State == PlaybackState.Playing);
     localSessions["BackLocal"].Finish();

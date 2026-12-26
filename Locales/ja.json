@@ -424,7 +424,7 @@
   "library.pick_folder_title": "音楽フォルダを選択",
   "library.rescan_tip": "曲庫とダウンロードフォルダを再読込",
   "library.row_action_local": "ダブルクリックで再生 · ドラッグで並替",
-  "library.row_action_online": "ダブルクリックで保存して再生",
+  "library.row_action_online": "ダブルクリックで再生",
   "library.row_hint_suffix": "右クリックで操作 · {0}",
   "library.scan_folder": "フォルダ追加",
   "library.scanning": "フォルダをスキャン中…",

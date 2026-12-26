@@ -424,7 +424,7 @@
   "library.pick_folder_title": "음악 폴더 선택",
   "library.rescan_tip": "라이브러리 및 다운로드 폴더 새로고침",
   "library.row_action_local": "더블클릭 재생 · 드래그로 순서 변경",
-  "library.row_action_online": "더블클릭하여 다운로드 및 재생",
+  "library.row_action_online": "더블클릭 재생",
   "library.row_hint_suffix": "우클릭 메뉴 · {0}",
   "library.scan_folder": "폴더 스캔",
   "library.scanning": "폴더 스캔 중…",

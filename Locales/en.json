@@ -424,7 +424,7 @@
   "library.pick_folder_title": "Select Music Folder",
   "library.rescan_tip": "Refresh library and download folders",
   "library.row_action_local": "Double-click to play · Drag to reorder",
-  "library.row_action_online": "Double-click to download & play",
+  "library.row_action_online": "Double-click to play",
   "library.row_hint_suffix": "Right-click for options · {0}",
   "library.scan_folder": "Scan Folder",
   "library.scanning": "Scanning folder...",

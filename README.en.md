@@ -13,7 +13,7 @@
   <a href="https://github.com/MWangLF/DJstudio"><img alt="Repo" src="https://img.shields.io/badge/GitHub-DJstudio-blue?style=flat-square"></a>
 </p>
 
-> **Latest Release [0.1.2.0](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.2.0)** · [Changelog](CHANGELOG.md) · [Install & Update](#install--update) · [Issues](https://github.com/MWangLF/DJstudio/issues)
+> **Latest Release [0.1.2.1](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.2.1)** · [Changelog](CHANGELOG.md) · [Install & Update](#install--update) · [Issues](https://github.com/MWangLF/DJstudio/issues)
 
 **DJstudio** is a Dalamud audio plugin for Final Fantasy XIV. It supports Simplified Chinese, English, Japanese, and Korean UI (automatically following the game client language, with instant switching in Settings). Built-in audio codecs require no FFmpeg and power local library management, online music search, public NetEase collection import, playback queue control, an expandable vinyl lyric preview, standalone floating lyrics, a live lyric editor, Honorific lyric titles, Penumbra action/emote audio replacement, and authorized Pulsar sharing via Lightless.
 

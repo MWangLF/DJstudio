@@ -5,7 +5,7 @@ namespace DJstudio.Core.Playback;
 public enum PlaybackState { Idle, Loading, Playing, Paused }
 public enum PlaybackMode { Local, Anchored, Pulsar }
 public enum PlayOrder { Sequential, Shuffle, RepeatAll, RepeatOne }
-public sealed record QueueItem(long Id, Track Track, bool Played = false);
+public sealed record QueueItem(long Id, Track Track, bool Played = false, bool InQueue = true);
 public sealed record PlaybackClock(long Id, long Epoch, Track Track, double? Seconds, double? Duration,
     bool Playing, bool CanSeek, string? WavePath);
 public sealed record PlaybackSnapshot(PlaybackState State, PlaybackMode Mode, QueueItem? CurrentItem,
@@ -13,8 +13,9 @@ public sealed record PlaybackSnapshot(PlaybackState State, PlaybackMode Mode, Qu
     bool External = false, bool Interrupted = false, long RunId = 0)
 {
     public Track? Current => CurrentItem?.Track;
-    public int Count => Entries.Length + (CurrentItem == null ? 0 : 1);
-    public bool HasNext => Entries.Length > 0 || Order == PlayOrder.RepeatAll && CurrentItem != null;
+    public QueueItem? PinnedItem => CurrentItem is { InQueue: true } item ? item : null;
+    public int Count => Entries.Length + (CurrentItem is { InQueue: true } ? 1 : 0);
+    public bool HasNext => Entries.Length > 0 || Order == PlayOrder.RepeatAll && CurrentItem is { InQueue: true };
     public bool ShowPause => Mode != PlaybackMode.Anchored || Interrupted;
     public bool CanPause => ShowPause && State is PlaybackState.Playing or PlaybackState.Paused;
 }
@@ -35,7 +36,7 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
     private sealed class Run(long id, QueueItem item, IAnchoredSession? anchor, bool loop)
     {
         public readonly long Id = id;
-        public readonly QueueItem Item = item;
+        public QueueItem Item = item;
         public readonly IAnchoredSession? Anchor = anchor;
         public readonly bool Loop = loop;
         public readonly CancellationTokenSource Cancellation = new();
@@ -210,6 +211,14 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
             if (disposed) return false;
             var key = MusicDownload.RecordingKey(track);
             if (recordings.ContainsKey(key)) return false;
+            if (current is { Item.InQueue: false } active &&
+                string.Equals(MusicDownload.RecordingKey(active.Item.Track), key, StringComparison.OrdinalIgnoreCase))
+            {
+                active.Item = active.Item with { InQueue = true };
+                recordings.Add(key, active.Item.Id);
+                RefreshPreparation();
+                return true;
+            }
             var item = new QueueItem(++nextId, track);
             recordings.Add(key, item.Id);
             if (index == null)
@@ -235,12 +244,8 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
         {
             if (disposed || external || expectedVersion.HasValue && expectedVersion.Value != intentVersion) return false;
             var key = MusicDownload.RecordingKey(track);
-            if (!recordings.TryGetValue(key, out var id))
-            {
-                id = ++nextId;
-                recordings.Add(key, id);
-            }
-            else if (current?.Item.Id != id)
+            var inQueue = recordings.TryGetValue(key, out var id);
+            if (inQueue && current?.Item.Id != id)
             {
                 var index = entries.FindIndex(entry => entry.Id == id);
                 // A direct play may request a different quality or the downloaded copy.
@@ -252,12 +257,13 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
                 SkipTo(index);
                 return true;
             }
+            if (!inQueue) id = ++nextId;
             intentVersion++;
-            if (current != null && current.Item.Id != id) Rotate(current.Item);
+            if (current != null && (!inQueue || current.Item.Id != id)) Rotate(current.Item);
             StopCurrent();
             CancelCleanup();
             error = status = null;
-            Start(new(id, track));
+            Start(new(id, track, Played: false, InQueue: inQueue));
             return true;
         }
     }
@@ -307,7 +313,7 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
             if (remove)
             {
                 if (current == null) return;
-                recordings.Remove(MusicDownload.RecordingKey(current.Item.Track));
+                if (current.Item.InQueue) recordings.Remove(MusicDownload.RecordingKey(current.Item.Track));
                 if (entries.Count != 0)
                 {
                     SkipTo(keepCurrent: false);
@@ -458,12 +464,16 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
 
     private void KeepCurrent()
     {
-        if (current != null) entries.Insert(0, current.Item);
+        if (current is { Item.InQueue: true }) entries.Insert(0, current.Item);
         StopCurrent();
     }
 
     // Completed rows remain selectable. Only RepeatAll feeds them straight back into playback.
-    private void Rotate(QueueItem item) => entries.Add(item with { Played = order != PlayOrder.RepeatAll });
+    private void Rotate(QueueItem item)
+    {
+        if (!item.InQueue) return;
+        entries.Add(item with { Played = order != PlayOrder.RepeatAll });
+    }
 
     private int NextIndex() => entries.FindIndex(item => !item.Played);
 
@@ -499,7 +509,7 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
     {
         if (current is not { Active: true, Anchor: { } anchor, Interrupted: false, Loop: false } run) return;
         var index = NextIndex();
-        var next = index >= 0 ? entries[index] : order == PlayOrder.RepeatAll ? run.Item : null;
+        var next = index >= 0 ? entries[index] : order == PlayOrder.RepeatAll && run.Item.InQueue ? run.Item : null;
         if (preparing?.Item.Id == next?.Id) return;
         CancelPreparation();
         if (next == null) return;
@@ -541,6 +551,7 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
         string? failure = null;
         bool interrupted = false;
         IPlaybackSession? session = null;
+        var track = run.Item.Track;
         var token = run.Cancellation.Token;
         try
         {
@@ -555,7 +566,7 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
                     catch (Exception) when (!token.IsCancellationRequested) { /* Normal publish retries once. */ }
                 }
                 token.ThrowIfCancellationRequested();
-                var outcome = await anchor.PlayAsync(run.Item.Track, run.Loop, payload, message =>
+                var outcome = await anchor.PlayAsync(track, run.Loop, payload, message =>
                 {
                     lock (sync) if (current == run) status = message;
                 }, () =>
@@ -571,7 +582,7 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
             }
             else
             {
-                session = await open(run.Item.Track, token).ConfigureAwait(false);
+                session = await open(track, token).ConfigureAwait(false);
                 lock (sync)
                 {
                     if (current == run)
@@ -584,13 +595,13 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception ex) { failure = $"{run.Item.Track.Title}：{ex.Message}"; }
+        catch (Exception ex) { failure = $"{track.Title}：{ex.Message}"; }
         finally
         {
             if (prepared != null) _ = prepared.ReleaseAsync();
             lock (sync) run.Session = null;
             try { session?.Dispose(); }
-            catch (Exception ex) { failure ??= $"{run.Item.Track.Title}：{ex.Message}"; }
+            catch (Exception ex) { failure ??= $"{track.Title}：{ex.Message}"; }
             Task cancelled;
             lock (sync)
             {
@@ -610,14 +621,17 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
                         if (failure != null && run.Anchor != null)
                         {
                             CancelPreparation();
-                            if (prepared != null) entries.Insert(0, run.Item);
-                            else recordings.Remove(MusicDownload.RecordingKey(run.Item.Track));
+                            if (run.Item.InQueue)
+                            {
+                                if (prepared != null) entries.Insert(0, run.Item);
+                                else recordings.Remove(MusicDownload.RecordingKey(run.Item.Track));
+                            }
                         }
                         else if (failure == null && order == PlayOrder.RepeatOne) Start(run.Item);
                         else
                         {
                             if (failure == null) Rotate(run.Item);
-                            else recordings.Remove(MusicDownload.RecordingKey(run.Item.Track));
+                            else if (run.Item.InQueue) recordings.Remove(MusicDownload.RecordingKey(run.Item.Track));
                             Advance(TakePreparation());
                         }
                     }

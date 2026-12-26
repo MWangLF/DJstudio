@@ -1,5 +1,14 @@
 # DJstudio 更新记录
 
+## [0.1.2.1](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.2.1)
+
+### 交互与播放队列优化
+
+- 联网搜歌与导入的网易云专辑/歌单页面中，双击曲目改为默认直接播放（不再自动触发下载流程）；需要下载时仍可通过右键菜单「下载」手动触发，并同步更新四语悬停提示文案。
+- 播放队列改为仅保留手动加入的曲目：未手动加入队列的直接播放曲目在播放期间仍固定显示于队列首位，切歌、播完或停止后不再残留在队列中；首位右键 / `…` 菜单支持一键「加入队列」将正在播放的临时曲目无缝保留进队列。
+
+[安装与更新](https://github.com/MWangLF/DJstudio/blob/v0.1.2.1/README.md#安装与更新) · [完整变更](https://github.com/MWangLF/DJstudio/compare/v0.1.2.0...v0.1.2.1)
+
 ## [0.1.2.0](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.2.0)
 
 ### 四国语言本地化（I18n）

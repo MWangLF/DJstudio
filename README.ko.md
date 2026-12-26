@@ -13,7 +13,7 @@
   <a href="https://github.com/MWangLF/DJstudio"><img alt="Repo" src="https://img.shields.io/badge/GitHub-DJstudio-blue?style=flat-square"></a>
 </p>
 
-> **최신 버전 [0.1.2.0](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.2.0)** · [변경 기록](CHANGELOG.md) · [설치 및 업데이트](#설치-및-업데이트) · [이슈 제보](https://github.com/MWangLF/DJstudio/issues)
+> **최신 버전 [0.1.2.1](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.2.1)** · [변경 기록](CHANGELOG.md) · [설치 및 업데이트](#설치-및-업데이트) · [이슈 제보](https://github.com/MWangLF/DJstudio/issues)
 
 **DJstudio**는 FFXIV용 Dalamud 오디오 플러그인입니다. 중국어 간체·영어·일본어·한국어 4개 국어 UI를 지원합니다(기본값은 게임 클라이언트 언어 자동 연동, 설정에서 언제든 즉시 전환 가능). FFmpeg 없이 동작하는 완전 내장 오디오 코덱을 기반으로 로컬 보관함, 온라인 음악 검색, NetEase 공개 목록 가져오기, 재생 대기열 관리, 확장형 바이닐 가사 미리보기, 독립 플로팅 가사, 실시간 가사 편집기, Honorific 가사 칭호 연동, Penumbra 액션/감정표현 오디오 교체 및 Lightless 기반 Pulsar 동기화 방송을 제공합니다.
 
