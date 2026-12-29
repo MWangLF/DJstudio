@@ -15,6 +15,7 @@ internal sealed class EmotePicker(EmoteCatalog catalog, ITextureProvider texture
     private string query = "";
     private string? error;
     private bool focusSearch;
+    private bool openRequested;
 
     public void Open()
     {
@@ -23,7 +24,7 @@ internal sealed class EmotePicker(EmoteCatalog catalog, ITextureProvider texture
         focusSearch = true;
         if (entries is null && loading is null)
             loading = Task.Run(() => catalog.Read(lifetime), lifetime);
-        ImGui.OpenPopup(Popup);
+        openRequested = true;
     }
 
     public EmoteChoice? Draw()
@@ -33,6 +34,12 @@ internal sealed class EmotePicker(EmoteCatalog catalog, ITextureProvider texture
             loading = null;
             try { entries = task.GetAwaiter().GetResult(); }
             catch (Exception ex) { error = ex.Message; }
+        }
+
+        if (openRequested)
+        {
+            openRequested = false;
+            ImGui.OpenPopup(Popup);
         }
 
         ImGui.SetNextWindowSize(new Vector2(550, 415), ImGuiCond.FirstUseEver);

@@ -12,7 +12,7 @@ namespace DJstudio.Audio;
 
 internal sealed record TemplateInspection(ScdAudioInfo Audio, LocalizedText SourceLabel);
 
-internal sealed class ActionReplacement(IDataManager data, TrackSources sources, PenumbraPublisher publisher)
+internal sealed class ActionReplacement(IDataManager data, TrackSources sources, PenumbraPublisher publisher, ScdCache? scdCache = null)
 {
     private static readonly ScdAudioInfo StandardVorbisAudio = new(2, 48_000, ScdCodec.Vorbis);
 
@@ -105,7 +105,7 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
     {
         var version = await VersionAsync(track, token).ConfigureAwait(false);
         var encoded = await EncodeAsync(track, binding.ScdPath, binding.AudioIndex,
-            binding.SoundOptions, true, token).ConfigureAwait(false);
+            binding.SoundOptions, true, token, version).ConfigureAwait(false);
         return new Prepared(binding, track, version, encoded);
     }
 
@@ -113,9 +113,10 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
         Track track, AnchoredBinding binding, ActorSnapshot actor, object? prepared, byte[]? timeline, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var encoded = (prepared as Prepared)?.Take(binding, track, await VersionAsync(track, token).ConfigureAwait(false));
+        var version = await VersionAsync(track, token).ConfigureAwait(false);
+        var encoded = (prepared as Prepared)?.Take(binding, track, version);
         encoded ??= await EncodeAsync(track, binding.ScdPath, binding.AudioIndex,
-            binding.SoundOptions, true, token).ConfigureAwait(false);
+            binding.SoundOptions, true, token, version).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         var file = await publisher.PublishAsync(binding.ScdPath, encoded.Bytes, binding.CollectionId, actor.ObjectId,
             actor.ObjectIndex, actor.Address, token, binding.TimelinePath, timeline).ConfigureAwait(false);
@@ -127,50 +128,119 @@ internal sealed class ActionReplacement(IDataManager data, TrackSources sources,
     private async Task<ScdAudioInfo> PublishCoreAsync(Track track, string path, int audioIndex,
         ScdSoundOptions? soundOptions, Func<byte[], CancellationToken, Task<string>> publish, CancellationToken cancellationToken)
     {
-        var encoded = await EncodeAsync(track, path, audioIndex, soundOptions, false, cancellationToken).ConfigureAwait(false);
+        SourceVersion? version = scdCache?.IsEnabled == true
+            ? await VersionAsync(track, cancellationToken).ConfigureAwait(false)
+            : null;
+        var encoded = await EncodeAsync(track, path, audioIndex, soundOptions, false, cancellationToken, version).ConfigureAwait(false);
         var file = await publish(encoded.Bytes, cancellationToken).ConfigureAwait(false);
         lastPublished = new PublishedMusic(file, audioIndex, track);
         return encoded.Audio;
     }
 
+    private static string? BuildSourceIdentity(Track track, SourceVersion? version)
+    {
+        if (version is not { } v) return null;
+        if (track.Online != null)
+        {
+            if (v.Provider == null || string.IsNullOrWhiteSpace(track.Id)) return null;
+            return $"online:{v.Provider.CacheIdentity}:{track.LyricKey}:{track.Online.Bitrate}";
+        }
+        return !string.IsNullOrWhiteSpace(v.Hash) ? $"local:{v.Hash}" : null;
+    }
+
+    private static Func<CancellationToken, Task>? CombineRemember(Func<CancellationToken, Task>? first, Func<CancellationToken, Task>? second)
+    {
+        if (first == null) return second;
+        if (second == null) return first;
+        return async ct =>
+        {
+            try { await first(ct).ConfigureAwait(false); }
+            catch (Exception) when (!ct.IsCancellationRequested) { }
+            await second(ct).ConfigureAwait(false);
+        };
+    }
+
     private async Task<Encoded> EncodeAsync(Track track, string path, int audioIndex,
-        ScdSoundOptions? soundOptions, bool deferCache, CancellationToken cancellationToken)
+        ScdSoundOptions? soundOptions, bool deferCache, CancellationToken cancellationToken, SourceVersion? sourceVersion = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Func<CancellationToken, Task>? remember = null;
         Action<Func<CancellationToken, Task>>? onDecoded = deferCache ? update => remember = update : null;
         var (template, _) = await TryReadTemplateAsync(path, cancellationToken).ConfigureAwait(false);
         var metadata = template is not null ? ScdFile.TryReadMetadata(template) : null;
+        var isMultiTemplate = template is not null && (audioIndex > 0 || metadata is { AudioCount: > 1 });
+        if (!isMultiTemplate && audioIndex != 0)
+            throw new InvalidOperationException(I18n.T("audio.err_single_idx0"));
+
+        var audio = isMultiTemplate ? ScdFile.Inspect(template!, audioIndex) : StandardVorbisAudio;
+        var defaultBus = metadata?.BusNumber ?? (byte)16;
+        var defaultVolume = metadata?.Volume ?? 0.75f;
+        var sourceIdentity = scdCache?.IsEnabled == true ? BuildSourceIdentity(track, sourceVersion) : null;
+        string? cacheKey = null;
+        if (sourceIdentity != null)
+        {
+            cacheKey = isMultiTemplate
+                ? ScdCache.BuildTemplateKey(sourceIdentity, template!, audioIndex, soundOptions, AudioTranscoder.VorbisQuality)
+                : ScdCache.BuildSingleVorbisKey(
+                    sourceIdentity,
+                    soundOptions?.Loop ?? false,
+                    ScdFile.ResolveBusNumber(soundOptions?.AudioType ?? ScdAudioType.KeepTemplate, defaultBus),
+                    ScdFile.ResolveVolume(soundOptions?.Volume, defaultVolume),
+                    AudioTranscoder.VorbisQuality);
+        }
+
+        if (cacheKey != null && scdCache != null)
+        {
+            var cachedScd = await scdCache.TryReadAsync(cacheKey, cancellationToken).ConfigureAwait(false);
+            if (cachedScd != null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Func<CancellationToken, Task>? touchMusic = track.Online != null
+                    ? ct => sources.TouchCachedAsync(track, ct)
+                    : null;
+                if (deferCache)
+                    return new Encoded(cachedScd, audio, CombineRemember(touchMusic, ct => scdCache.TouchAsync(cacheKey, ct)));
+                if (touchMusic != null)
+                {
+                    try { await touchMusic(cancellationToken).ConfigureAwait(false); }
+                    catch (Exception) when (!cancellationToken.IsCancellationRequested) { }
+                }
+                await scdCache.TouchAsync(cacheKey, cancellationToken).ConfigureAwait(false);
+                return new Encoded(cachedScd, audio, null);
+            }
+        }
+
         var transcoder = new AudioTranscoder();
         byte[] scd;
-        ScdAudioInfo audio;
 
         // Multi-entry SCD bank: preserve other entries by replacing only the targeted slot.
-        if (template is not null && (audioIndex > 0 || metadata is { AudioCount: > 1 }))
+        if (isMultiTemplate)
         {
-            audio = ScdFile.Inspect(template, audioIndex);
             var encoded = await sources.DecodeAsync(track, input => audio.Codec == ScdCodec.MsAdpcm
                 ? transcoder.EncodeAdpcmAsync(input, audio, cancellationToken)
                 : transcoder.EncodeVorbisAsync(input, audio.Channels, audio.SampleRate, cancellationToken), cancellationToken, onDecoded).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             scd = audio.Codec == ScdCodec.MsAdpcm
-                ? ScdFile.ReplaceAdpcm(template, audioIndex, encoded, soundOptions)
-                : ScdFile.ReplaceVorbis(template, audioIndex, encoded, soundOptions);
+                ? ScdFile.ReplaceAdpcm(template!, audioIndex, encoded, soundOptions)
+                : ScdFile.ReplaceVorbis(template!, audioIndex, encoded, soundOptions);
         }
         else
         {
-            if (audioIndex != 0)
-                throw new InvalidOperationException(I18n.T("audio.err_single_idx0"));
-            audio = StandardVorbisAudio;
             var ogg = await sources.DecodeAsync(track, input =>
                 transcoder.EncodeVorbisAsync(input, audio.Channels, audio.SampleRate, cancellationToken), cancellationToken, onDecoded).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            var defaultBus = metadata?.BusNumber ?? (byte)16;
-            var defaultVolume = metadata?.Volume ?? 0.75f;
             scd = ScdFile.CreateVorbis(ogg, soundOptions, defaultBus, defaultVolume);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        if (cacheKey != null && scdCache != null)
+        {
+            var title = track.Title;
+            if (deferCache)
+                remember = CombineRemember(remember, ct => scdCache.SaveAsync(cacheKey, scd, title, ct));
+            else
+                await scdCache.SaveAsync(cacheKey, scd, title, cancellationToken).ConfigureAwait(false);
+        }
         return new Encoded(scd, audio, remember);
     }
 

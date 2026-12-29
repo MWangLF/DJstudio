@@ -130,7 +130,7 @@ public static class ScdFile
 
         var loop = options?.Loop ?? false;
         var bus = ResolveBusNumber(options?.AudioType ?? ScdAudioType.KeepTemplate, defaultBus);
-        var volume = options?.Volume is { } v ? Math.Clamp(v, 0.05f, 4.0f) : Math.Clamp(defaultVolume, 0.05f, 4.0f);
+        var volume = ResolveVolume(options?.Volume, defaultVolume);
         var useBusDucking = bus == 16;
 
         long maxGranule = 0;
@@ -257,7 +257,7 @@ public static class ScdFile
         return result;
     }
 
-    private static byte ResolveBusNumber(ScdAudioType type, byte fallback) => type switch
+    public static byte ResolveBusNumber(ScdAudioType type, byte fallback) => type switch
     {
         ScdAudioType.BgmDucking => 16,
         ScdAudioType.Bgm => 1,
@@ -267,6 +267,9 @@ public static class ScdFile
         ScdAudioType.Ambient => 5,
         _ => fallback,
     };
+
+    public static float ResolveVolume(float? overrideVolume, float fallback)
+        => Math.Clamp(overrideVolume ?? fallback, 0.05f, 4.0f);
 
     private static void ApplySoundOptions(byte[] scd, int audioOffset, int loopEndBytes, ScdSoundOptions? options)
     {

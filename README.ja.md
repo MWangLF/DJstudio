@@ -13,7 +13,7 @@
   <a href="https://github.com/MWangLF/DJstudio"><img alt="Repo" src="https://img.shields.io/badge/GitHub-DJstudio-blue?style=flat-square"></a>
 </p>
 
-> **最新バージョン [0.1.2.1](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.2.1)** · [変更履歴](CHANGELOG.md) · [インストールと更新](#インストールと更新) · [不具合報告](https://github.com/MWangLF/DJstudio/issues)
+> **最新バージョン [0.1.3.0](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.3.0)** · [変更履歴](CHANGELOG.md) · [インストールと更新](#インストールと更新) · [不具合報告](https://github.com/MWangLF/DJstudio/issues)
 
 **DJstudio** は FFXIV 向けの Dalamud オーディオプラグインです。簡体字中国語・英語・日本語・韓国語の 4 言語 UI に対応しています（デフォルトでゲーム言語に連動、設定からいつでも即時切替可能）。完全なオーディオコーデックを内蔵（FFmpeg 不要）し、ローカルライブラリ、オンライン検索、NetEase 公開リストのインポート、再生キュー管理、展開式レコード歌詞プレビュー、独立フローティング歌詞、リアルタイム歌詞エディター、Honorific 歌詞称号連携、Penumbra によるアクション／エモート音声置換、Lightless 経由の Pulsar 同期配信に対応します。
 
@@ -29,12 +29,13 @@
 - **キャラクター音楽タイムライン ＆ Honorific 歌詞称号**
   - 下部タイムラインで自キャラが再生中の Mod 楽曲の進捗と SCD ループ区間をリアルタイム追跡（手動発動アクションにも対応）。
   - [Honorific](https://github.com/Caraxi/Honorific) 連携で曲名や同期歌詞を称号表示可能（単曲紐付け・共通歌詞・同名自動一致に対応、[サンプル LRC](Examples/称号同步示例.lrc) 付属）。DJstudio が置換した自キャラ音声・Pulsar キュー・Beefweb 再生のみに作用します。
-- **Penumbra アクション音声置換 ＆ 内蔵コーデック**
-  - エモート／アクションを検索して `.scd` 音声パスを解析または新規作成し、`.pap` / `.tmb` へ音声イベントを無劣化注入。他 Mod を改変せず、不要になった一時ファイルも自動整理します。
-  - アンカー置換モードでは適用・再描画・アクション発動を自動実行し、ゲーム内再生終了に合わせて次曲へ自動移行。NAudio / NVorbis / Media Foundation デコードおよび純マネージド Ogg Vorbis / MS ADPCM エンコードを内蔵しています。
+- **Penumbra アクション音声置換・プリセット ＆ 一時 Mod 連動**
+  - エモート／アクションを検索して既存 `.scd` 音声パスを解析または新規作成し、`.pap` / `.tmb` へ音声イベントを無劣化注入。他 Mod を改変せず、不要になった一時ファイルも自動整理します。
+  - アクションプリセット（プリセットごとにアクション・パス・連動 Mod を保存）および Penumbra V5 一時 Mod 連動（有効切替・優先度・単一／複数オプショングループ設定、現在有効な Mod の一括インポート対応；無効化・モード切替・アンロード時に自動復元）に対応します。
+  - アンカー置換モードはデフォルトでループ SCD を生成し（再生順と分離、最終曲は次曲追加までループ待機）、適用・再描画・アクション発動を自動実行します。NAudio / NVorbis / Media Foundation デコードおよび純マネージド Ogg Vorbis / MS ADPCM エンコードを内蔵しています。
 - **オンライン検索・カスタム音源・ローカル保存**
   - 標準で [GD 音楽台（国際版）](https://music.gdstudio.xyz/) の公開開発者 API を利用（NetEase で HTTP 521～524 発生時は公開バックアップ経路へ自動切替）。NetEase 公開アルバム／プレイリストのインポート（最大 5,000 曲）や、GD 互換・JSON GET カスタム音源の追加にも対応します。
-  - `DJstudio` フォルダ配下で再生キャッシュ（`Cache`）、許可済みダウンロード（`Downloads`）、編集済み歌詞（`Lyrics`）を管理します。**GD の公開規約ではダウンロード・再配布・商用利用が禁止されています。保存・キャッシュ・共有は明確に許可されたコンテンツのみで行ってください。**
+  - `DJstudio` フォルダ配下で再生キャッシュ（`Cache`）、SCD 再利用キャッシュ（`ScdCache`、同一曲・同一設定の再エンコードを省略し同期ハッシュを安定化）、許可済みダウンロード（`Downloads`）、編集済み歌詞（`Lyrics`）を管理します。**GD の公開規約ではダウンロード・再配布・商用利用が禁止されています。保存・キャッシュ・共有は明確に許可されたコンテンツのみで行ってください。**
 - **Pulsar 同期配信 ＆ Beefweb 連携**
   - Lightless Sync を通じてペアリング済みかつ同期許可のある Pulsar ユーザーへ音声・曲名・再生進捗を配信（初期状態オフ、ローカルパス非送信、終了時に一時ファイルを自動削除）。
   - ローカルの foobar2000（[Beefweb](https://github.com/hyperblast/beefweb)）の再生連動および操作にも対応（SSE リアルタイム更新対応、認証パスワードはメモリ内のみ保持）。

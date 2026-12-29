@@ -149,10 +149,58 @@ public static class FloatingLyricSync
                 return new(cur.Text, nextText, progress, activeIdx, HasSyncedLyrics: true);
             }
 
-            // Intro before the first timestamp: show upcoming lines waiting to sweep.
-            var first = lyrics.Lines[0].Text;
-            var second = dualLine && lyrics.Lines.Count > 1 ? lyrics.Lines[1].Text : "";
-            return new(first, second, 0f, -1, HasSyncedLyrics: true);
+            // IndexAt returned -1: distinguish intro / leading blank / interlude (upcoming non-empty lines exist)
+            // from outro (past the last lyric's window or trailing empty marker).
+            var lines = lyrics.Lines;
+            var low = 0;
+            if (pos >= 0)
+            {
+                var time = Math.Round(pos * 1000.0) + lyrics.OffsetMs + advanceMs;
+                var high = lines.Count;
+                while (low < high)
+                {
+                    var mid = low + (high - low) / 2;
+                    if (lines[mid].StartMs <= time) low = mid + 1;
+                    else high = mid;
+                }
+            }
+
+            var nextIdx = -1;
+            for (var i = low; i < lines.Count; i++)
+            {
+                if (lines[i].Text.Length > 0)
+                {
+                    nextIdx = i;
+                    break;
+                }
+            }
+            if (nextIdx >= 0)
+            {
+                var first = lines[nextIdx].Text;
+                var second = "";
+                if (dualLine)
+                {
+                    for (var j = nextIdx + 1; j < lines.Count; j++)
+                    {
+                        if (lines[j].Text.Length > 0)
+                        {
+                            second = lines[j].Text;
+                            break;
+                        }
+                    }
+                }
+                return new(first, second, 0f, -1, HasSyncedLyrics: true);
+            }
+
+            // Outro: fall back to the song title if available, otherwise keep the last non-empty line at full progress.
+            if (!string.IsNullOrWhiteSpace(fallbackTitle))
+                return new(fallbackTitle.Trim(), "", 1f, -1, HasSyncedLyrics: false);
+
+            for (var i = lines.Count - 1; i >= 0; i--)
+            {
+                if (lines[i].Text.Length > 0)
+                    return new(lines[i].Text, "", 1f, i, HasSyncedLyrics: true);
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(fallbackTitle))

@@ -29,6 +29,7 @@ try
     await OnlineSourceTests.Check(temp.FullName);
     await NeteaseFallbackTests.Check();
     await MusicCacheTests.Check(temp.FullName);
+    await ScdCacheTests.Check(temp.FullName);
     LibraryFolderTests.Check(temp.FullName);
     await MusicDownloadTests.Check(temp.FullName);
     await NeteaseCollectionTests.Check();
@@ -39,6 +40,7 @@ try
     await LocalSeekTests.RunAsync();
     Console.WriteLine("PASS: local WAV positioning, pause, output restart, rapid seeks and disposal");
     AnchoredMonitorTests.Run();
+    await ActionPresetTests.RunAsync();
     await BeefwebTests.RunAsync();
     await PulsarTests.RunAsync(temp.FullName);
     CheckModFiles(temp.FullName);

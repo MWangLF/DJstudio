@@ -7,7 +7,7 @@ public readonly record struct AnchoredVoice(long Instance, string File, double E
 
 /// <summary>Consumes complete Framework frames. Only the native voice clock can establish the end of a song.</summary>
 public sealed class AnchoredMonitor(string file, int audioIndex, long baseline, bool loop, bool manual,
-    int expectedEmote, long startedAt)
+    int expectedEmote, long startedAt, Func<bool>? canAdvance = null, Func<bool>? canWaitForNext = null)
 {
     private const int StartTimeout = 15_000;
     private const int StableMs = 350;
@@ -17,10 +17,14 @@ public sealed class AnchoredMonitor(string file, int audioIndex, long baseline, 
     private long? instance;
     private double elapsed;
     private double duration;
+    private double cycleEnd;
+    private double cycleLen;
+    private double nextCycleEnd;
     private long lastProgress;
     private long? absentSince;
     private int absentFrames;
     private bool sawEmote;
+    private bool waitingForNext;
     private long? otherEmoteSince;
     private long? endReached;
     private AnchoredOutcome? outcome;
@@ -86,20 +90,43 @@ public sealed class AnchoredMonitor(string file, int audioIndex, long baseline, 
         if (!double.IsFinite(active.Elapsed) || active.Elapsed < 0 || !double.IsFinite(timing.Duration) ||
             timing.Duration <= 0 || (timing.LoopEnd != null) != loop)
             return Interrupt(I18n.T("monitor.bad_clock"));
+        var wrapped = false;
         if (instance == null)
         {
             instance = active.Instance;
             duration = timing.Duration;
+            var cycleStart = timing.LoopStart ?? 0;
+            cycleEnd = timing.LoopEnd ?? timing.Duration;
+            cycleLen = cycleEnd > cycleStart ? cycleEnd - cycleStart : timing.Duration;
+            nextCycleEnd = cycleEnd;
             lastProgress = now;
         }
         else if (duration != timing.Duration || !loop && active.Elapsed < elapsed - .05)
             return Interrupt(I18n.T("monitor.clock_rewind"));
         else if (active.Elapsed > elapsed || loop && active.Elapsed < elapsed)
         {
+            wrapped = loop && Heard && active.Elapsed < elapsed && elapsed >= cycleEnd - Math.Min(1.0, cycleEnd * .1);
             lastProgress = now;
             Heard = true;
         }
         elapsed = active.Elapsed;
+        if (loop && canAdvance != null)
+        {
+            if (waitingForNext)
+            {
+                if (canWaitForNext?.Invoke() != true) waitingForNext = false;
+                else if (!pending && otherEmoteSince == null && canAdvance())
+                    return outcome = AnchoredOutcome.Completed;
+            }
+            if (Heard && (elapsed >= nextCycleEnd || wrapped) && !pending && otherEmoteSince == null)
+            {
+                if (canAdvance())
+                    return outcome = AnchoredOutcome.Completed;
+                waitingForNext = canWaitForNext?.Invoke() == true;
+                if (wrapped) nextCycleEnd = cycleEnd;
+                else while (nextCycleEnd <= elapsed && cycleLen > 0) nextCycleEnd += cycleLen;
+            }
+        }
         // Non-looping SCDs keep the sequencer alive after the last sample (KeyOff has
         // a 500 ms margin). The clock may clamp at duration or continue into that tail.
         if (Heard && !loop && elapsed >= duration && !pending && otherEmoteSince == null)

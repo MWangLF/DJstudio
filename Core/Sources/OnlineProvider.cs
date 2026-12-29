@@ -14,7 +14,7 @@ public sealed partial class OnlineProvider(OnlineSource settings, MusicHttp http
     private readonly OnlineSource source = (settings with { }).Expanded();
     public string Id => source.Id;
     internal bool ProvidesLyrics => source.LyricsUrl.Length > 0;
-    internal string CacheIdentity { get; } = Fingerprint(settings);
+    public string CacheIdentity { get; } = Fingerprint(settings);
 
     private static string Fingerprint(OnlineSource settings)
     {

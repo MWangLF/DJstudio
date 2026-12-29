@@ -31,6 +31,7 @@ internal static class MsAdpcmEncoder
 
         var samplesPerBlock = (blockAlign - 7 * channels) * 2 / channels + 2;
         var bytesPerSecond = sampleRate * blockAlign / samplesPerBlock;
+        const int waveHeaderSize = 12 + 8 + 50 + 8;
 
         using var data = new MemoryStream();
         var block = new short[samplesPerBlock * channels];
@@ -40,6 +41,9 @@ internal static class MsAdpcmEncoder
             var frames = ReadFrames(source, block, samplesPerBlock, channels, cancellationToken);
             if (frames == 0)
                 break;
+
+            if (waveHeaderSize + data.Length + blockAlign > MaximumBytes)
+                throw new NotSupportedException("编码后的 MS ADPCM 超出 128 MiB 上限。");
 
             if (frames < samplesPerBlock)
                 Array.Clear(block, frames * channels, (samplesPerBlock - frames) * channels);
@@ -169,7 +173,7 @@ internal static class MsAdpcmEncoder
             {
                 var actual = samples[frame * channels + channel];
                 var nibble = Quantize(actual, s1, s2, delta, candidate);
-                var decoded = Predict(s1, s2, candidate) + nibble * delta;
+                var decoded = Math.Clamp(Predict(s1, s2, candidate) + nibble * delta, short.MinValue, short.MaxValue);
                 var diff = actual - decoded;
                 error += diff * diff;
                 if (error >= bestError)
@@ -192,7 +196,7 @@ internal static class MsAdpcmEncoder
     private static int EncodeSample(int actual, ref int sample1, ref int sample2, ref int delta, int predictor)
     {
         var nibble = Quantize(actual, sample1, sample2, delta, predictor);
-        var decoded = Predict(sample1, sample2, predictor) + nibble * delta;
+        var decoded = Math.Clamp(Predict(sample1, sample2, predictor) + nibble * delta, short.MinValue, short.MaxValue);
         sample2 = sample1;
         sample1 = decoded;
         delta = Adapt(delta, nibble);

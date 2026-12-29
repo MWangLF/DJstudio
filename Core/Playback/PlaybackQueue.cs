@@ -46,13 +46,14 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
         public long Epoch;
     }
 
-    private sealed class Preparation(QueueItem item, IAnchoredSession anchor)
+    private sealed class Preparation(QueueItem item, IAnchoredSession anchor, bool loop)
     {
         private readonly CancellationTokenSource cancel = new();
         public readonly QueueItem Item = item;
+        public readonly bool Loop = loop;
         public Task<object> Result { get; private set; } = null!;
 
-        public void Start() => Result = Task.Run(() => anchor.PrepareAsync(Item.Track, false, cancel.Token), cancel.Token);
+        public void Start() => Result = Task.Run(() => anchor.PrepareAsync(Item.Track, Loop, cancel.Token), cancel.Token);
 
         // A superseded encoder may finish after cancellation. Its result still belongs to this work item.
         public async Task ReleaseAsync()
@@ -77,6 +78,7 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
     private CancellationTokenSource? cleanup;
     private PlaybackMode mode;
     private PlayOrder order;
+    private bool scdLoop = true;
     private IAnchoredSession? anchored;
     private Func<CancellationToken, Task>? anchoredStop;
     private long nextId, intentVersion;
@@ -85,6 +87,8 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
 
     // A download may outlive a run. Only newer playback commands invalidate its intent.
     public long IntentVersion { get { lock (sync) return intentVersion; } }
+    public bool ScdLoop { get { lock (sync) return scdLoop; } }
+    private bool EffectiveAnchoredLoop => order == PlayOrder.RepeatOne || scdLoop;
 
     public PlaybackClock? LocalPosition() => LocalPosition(out _);
 
@@ -144,12 +148,52 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
                 entries.AddRange(played);
             }
             // A running SCD's loop flag is encoded in the file. Reapply only when that flag changes.
-            if (current is { Anchor: not null, Interrupted: false } run && run.Loop != (value == PlayOrder.RepeatOne))
+            if (current is { Anchor: not null, Interrupted: false } run && run.Loop != EffectiveAnchoredLoop)
             {
                 StopCurrent();
                 Start(run.Item);
             }
             else RefreshPreparation();
+        }
+    }
+
+    public void SetScdLoop(bool value)
+    {
+        lock (sync)
+        {
+            if (disposed || value == scdLoop) return;
+            intentVersion++;
+            var prevEffective = EffectiveAnchoredLoop;
+            scdLoop = value;
+            if (current is { Anchor: not null, Interrupted: false } run && run.Loop != EffectiveAnchoredLoop)
+            {
+                StopCurrent();
+                Start(run.Item);
+            }
+            else if (prevEffective != EffectiveAnchoredLoop)
+            {
+                CancelPreparation();
+                RefreshPreparation();
+            }
+        }
+    }
+
+    public void RefreshAnchoredOptions()
+    {
+        lock (sync)
+        {
+            if (disposed || mode != PlaybackMode.Anchored || anchored == null) return;
+            intentVersion++;
+            CancelPreparation();
+            if (current is { Anchor: not null, Interrupted: false } run)
+            {
+                StopCurrent();
+                Start(run.Item);
+            }
+            else
+            {
+                RefreshPreparation();
+            }
         }
     }
 
@@ -507,14 +551,35 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
 
     private void RefreshPreparation()
     {
-        if (current is not { Active: true, Anchor: { } anchor, Interrupted: false, Loop: false } run) return;
+        if (current is not { Active: true, Anchor: { } anchor, Interrupted: false } run) return;
+        if (order == PlayOrder.RepeatOne)
+        {
+            CancelPreparation();
+            return;
+        }
+        var targetLoop = EffectiveAnchoredLoop;
         var index = NextIndex();
-        var next = index >= 0 ? entries[index] : order == PlayOrder.RepeatAll && run.Item.InQueue ? run.Item : null;
-        if (preparing?.Item.Id == next?.Id) return;
+        var next = index >= 0 ? entries[index] : order == PlayOrder.RepeatAll && run.Item.InQueue && (entries.Count > 0 || !targetLoop) ? run.Item : null;
+        if (preparing?.Item.Id == next?.Id && preparing?.Loop == targetLoop) return;
         CancelPreparation();
         if (next == null) return;
-        preparing = new(next, anchor);
+        preparing = new(next, anchor, targetLoop);
         preparing.Start();
+    }
+
+    private bool CanAdvanceAnchored(Run run)
+    {
+        lock (sync)
+        {
+            if (current != run || order == PlayOrder.RepeatOne) return false;
+            if (NextIndex() >= 0) return true;
+            return order == PlayOrder.RepeatAll && entries.Count > 0;
+        }
+    }
+
+    private bool CanWaitForNextAnchored(Run run)
+    {
+        lock (sync) return current == run && order != PlayOrder.RepeatOne;
     }
 
     private Preparation? TakePreparation()
@@ -527,7 +592,7 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
     private void Advance(Preparation? prepared = null, int? selected = null)
     {
         var index = selected ?? NextIndex();
-        if (prepared != null && (index < 0 || prepared.Item.Id != entries[index].Id))
+        if (prepared != null && (index < 0 || prepared.Item.Id != entries[index].Id || prepared.Loop != EffectiveAnchoredLoop))
         {
             _ = prepared.ReleaseAsync();
             prepared = null;
@@ -541,7 +606,7 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
     private void Start(QueueItem item, Preparation? prepared = null)
     {
         var preceding = worker;
-        var run = new Run(++nextId, item, anchored, order == PlayOrder.RepeatOne);
+        var run = new Run(++nextId, item, anchored, EffectiveAnchoredLoop);
         current = run;
         worker = Task.Run(() => PlayAsync(run, preceding, prepared));
     }
@@ -577,8 +642,10 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
                         run.Active = true;
                         RefreshPreparation();
                     }
-                }, token).ConfigureAwait(false);
-                interrupted = outcome == AnchoredOutcome.Interrupted || run.Loop;
+                }, () => CanAdvanceAnchored(run), () => CanWaitForNextAnchored(run), token).ConfigureAwait(false);
+                bool repeatOne;
+                lock (sync) repeatOne = order == PlayOrder.RepeatOne;
+                interrupted = outcome == AnchoredOutcome.Interrupted || (run.Loop && repeatOne);
             }
             else
             {

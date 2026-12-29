@@ -17,7 +17,8 @@ internal sealed record AnchoredBinding(
     Guid CollectionId,
     string? TimelinePath,
     string DisplayName,
-    DJstudio.Core.Audio.ScdSoundOptions? SoundOptions = null);
+    DJstudio.Core.Audio.ScdSoundOptions? SoundOptions = null,
+    IReadOnlyList<DJstudio.Core.Mods.PenumbraModAssociation>? ModAssociations = null);
 
 internal sealed class AnchoredAction(
     IFramework framework,

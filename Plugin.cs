@@ -4,6 +4,7 @@ using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using DJstudio.Audio;
 using DJstudio.Core;
+using DJstudio.Core.Audio;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
 using DJstudio.Game;
@@ -27,7 +28,9 @@ public sealed class Plugin : IDalamudPlugin
     private readonly PulsarSender pulsar;
     private readonly MusicHttp musicHttp = new();
     private readonly TrackSources sources;
+    private readonly ScdCache scdCache = new();
     private readonly PenumbraBrowse browse;
+    private readonly PenumbraModLinker modLinker;
     private readonly CancellationTokenSource lifetime = new();
     private volatile bool disposed;
 
@@ -48,21 +51,30 @@ public sealed class Plugin : IDalamudPlugin
         this.framework = framework;
         this.clientState = clientState;
         var config = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        if (config.Version < 2)
+        {
+            config.ScdLoop = true;
+            config.Version = 2;
+            pluginInterface.SavePluginConfig(config);
+        }
         I18n.Initialize(config.Language, clientState.ClientLanguage.ToString(), (int)clientState.ClientLanguage, pluginInterface.UiLanguage);
         var local = new LocalTrackSource();
         sources = new TrackSources([local]);
         _ = sources.Cache.ConfigureAsync(config.MusicCacheFolder, config.MusicCacheLimit);
+        _ = scdCache.ConfigureAsync(config.MusicCacheFolder, config.ScdCacheLimit);
         var audio = new LocalPlayback(sources, Path.Combine(pluginInterface.GetPluginConfigDirectory(), "preview"));
         playback = new PlaybackQueue(audio.OpenAsync);
+        playback.SetScdLoop(config.ScdLoop);
         if (config.PlaybackOrder is { } order && Enum.IsDefined(order)) playback.SetOrder(order);
         pulsar = new PulsarSender(pluginInterface, clientState, playback);
         var publisher = new PenumbraPublisher(pluginInterface, framework, objects);
+        modLinker = new PenumbraModLinker(pluginInterface, framework, log);
         var anchoredAction = new AnchoredAction(framework, clientState, objects, data, unlockState, targets);
         var actions = new ActionSoundCatalog(data);
         var previous = config.PublishedTrack;
         if (previous == null && config.PublishedSource is { Length: > 0 } path)
             previous = new Track(local.Id, path, Path.GetFileNameWithoutExtension(path), "");
-        var replacement = new ActionReplacement(data, sources, publisher)
+        var replacement = new ActionReplacement(data, sources, publisher, scdCache)
         {
             LastPublished = config.PublishedScd != null && previous != null
                 ? new(config.PublishedScd, config.PublishedAudioIndex, previous) : null,
@@ -70,9 +82,10 @@ public sealed class Plugin : IDalamudPlugin
         music = new CharacterMusic(clientState, objects, actions, publisher, replacement, log);
         titles = new HonorificTitles(pluginInterface, objects, log, config, music, playback, pulsar, sources);
         browse = new PenumbraBrowse(pluginInterface, framework, OpenPenumbraMod);
-        window = new StudioWindow(config, () => pluginInterface.SavePluginConfig(config), local, sources, musicHttp, playback,
-            actions, replacement, publisher, anchoredAction, music, titles, pulsar, log,
+        window = new StudioWindow(config, () => pluginInterface.SavePluginConfig(config), local, sources, scdCache, musicHttp, playback,
+            actions, replacement, publisher, modLinker, anchoredAction, music, titles, pulsar, log,
             new EmotePicker(new EmoteCatalog(data), textures, lifetime.Token), new ModPathPicker(browse, lifetime.Token),
+            new ModAssociationPicker(browse, modLinker, lifetime.Token),
             new AlbumCover(sources, textures, lifetime.Token), pluginInterface.UiBuilder, lifetime.Token);
         windows.AddWindow(window);
         windows.AddWindow(window.Mini);
@@ -143,23 +156,25 @@ public sealed class Plugin : IDalamudPlugin
     {
         disposed = true;
         I18n.LanguageChanged -= OnI18nLanguageChanged;
+        pluginInterface.LanguageChanged -= OnDalamudLanguageChanged;
+        pluginInterface.UiBuilder.Draw -= Draw;
+        pluginInterface.UiBuilder.OpenMainUi -= Open;
+        pluginInterface.UiBuilder.OpenConfigUi -= Open;
+        commands.RemoveHandler(Command);
         framework.Update -= pulsar.Update;
         pulsar.Dispose();
         framework.Update -= titles.Update;
         titles.Dispose();
         framework.Update -= music.Update;
         music.Dispose();
-        pluginInterface.LanguageChanged -= OnDalamudLanguageChanged;
-        pluginInterface.UiBuilder.Draw -= Draw;
-        pluginInterface.UiBuilder.OpenMainUi -= Open;
-        pluginInterface.UiBuilder.OpenConfigUi -= Open;
-        commands.RemoveHandler(Command);
-        browse.Dispose();
+        lifetime.Cancel();
+        playback.Dispose();
         windows.RemoveAllWindows();
         window.Dispose();
-        lifetime.Cancel();
+        browse.Dispose();
+        modLinker.Dispose();
         lifetime.Dispose();
-        playback.Dispose();
+        scdCache.Dispose();
         sources.Cache.Dispose();
         musicHttp.Dispose();
     }

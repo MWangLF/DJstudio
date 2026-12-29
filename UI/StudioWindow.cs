@@ -41,6 +41,8 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private readonly OnlineSearch online;
     private readonly MusicCache cache;
     private int cacheLimit;
+    private readonly ScdCache scdCache;
+    private int scdCacheLimit;
     private readonly SourceEditor sourceEditor;
     private Track? actionTrack;
     private Track? localSelection;
@@ -52,12 +54,14 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private readonly ActionSoundCatalog actions;
     private readonly ActionReplacement replacement;
     private readonly PenumbraPublisher penumbra;
+    private readonly PenumbraModLinker modLinker;
     private readonly AnchoredAction anchoredAction;
     private readonly IPluginLog log;
     private readonly CancellationToken lifetime;
     private readonly FileDialogManager dialogs = new();
     private readonly EmotePicker emotePicker;
     private readonly ModPathPicker modPaths;
+    private readonly ModAssociationPicker modAssocPicker;
     private string? penumbraDirectoryRequested;
     private string? penumbraDirectoryToBrowse;
     private IReadOnlyList<Track> tracks = [];
@@ -71,6 +75,7 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private Track? selected; // Last song chosen in either library.
     private CollectionChoice? collection;
     private AnchoredBinding? activeAnchored;
+    private AnchoredSession? activeAnchoredSession;
     private string filter = "";
     private LocalizedText libraryStatus;
     private LocalizedText queueStatus;
@@ -96,28 +101,32 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private int openRequested;
     private bool focusOnOpen;
 
-    public StudioWindow(Configuration config, Action save, LocalTrackSource local, TrackSources sources, MusicHttp http, PlaybackQueue playback,
-        ActionSoundCatalog actions, ActionReplacement replacement, PenumbraPublisher penumbra, AnchoredAction anchoredAction,
+    public StudioWindow(Configuration config, Action save, LocalTrackSource local, TrackSources sources, ScdCache scdCache, MusicHttp http, PlaybackQueue playback,
+        ActionSoundCatalog actions, ActionReplacement replacement, PenumbraPublisher penumbra, PenumbraModLinker modLinker, AnchoredAction anchoredAction,
         CharacterMusic music, HonorificTitles titles, PulsarSender pulsar, IPluginLog log, EmotePicker emotePicker, ModPathPicker modPaths,
-        AlbumCover cover, IUiBuilder uiBuilder, CancellationToken lifetime) : base("DJstudio")
+        ModAssociationPicker modAssocPicker, AlbumCover cover, IUiBuilder uiBuilder, CancellationToken lifetime) : base("DJstudio")
     {
         this.config = config;
         this.save = save;
         this.local = local;
         this.sources = sources;
+        this.scdCache = scdCache;
         this.playback = playback;
         cache = sources.Cache;
         cache.SetManualLyrics(config.LyricFiles.Keys);
-        cacheLimit = config.MusicCacheLimit;
+        cacheLimit = Math.Clamp(config.MusicCacheLimit, 0, MusicCache.MaximumSongs);
+        scdCacheLimit = Math.Clamp(config.ScdCacheLimit, 0, ScdCache.MaximumEntries);
         this.music = music;
         this.titles = titles;
         this.actions = actions;
         this.replacement = replacement;
         this.penumbra = penumbra;
+        this.modLinker = modLinker;
         this.anchoredAction = anchoredAction;
         this.log = log;
         this.emotePicker = emotePicker;
         this.modPaths = modPaths;
+        this.modAssocPicker = modAssocPicker;
         this.lifetime = lifetime;
         online = new OnlineSearch(config, sources, http, () => Save(), playback.Enqueue, lifetime);
         sourceEditor = new SourceEditor(config, () =>
@@ -136,10 +145,11 @@ internal sealed partial class StudioWindow : Window, IDisposable
         actionId = config.ActionId;
         emote = config.Emote;
         this.pulsar = pulsar;
-        scdLoop = config.PlaybackOrder.HasValue ? config.PlaybackOrder == PlayOrder.RepeatOne : config.ScdLoop;
+        scdLoop = config.ScdLoop;
         scdAudioType = Math.Clamp(config.ScdAudioType, 0, AudioTypeCount - 1);
         scdOverrideVolume = config.ScdOverrideVolume;
         scdVolume = Math.Clamp(config.ScdVolume <= 0 ? 1.0f : config.ScdVolume, 0.1f, 2.0f);
+        InitActionPresets();
         this.cover = cover;
         Mini = new MiniWindow(this);
         Transition = new TransitionWindow(this);
@@ -264,6 +274,11 @@ internal sealed partial class StudioWindow : Window, IDisposable
                 {
                     scdPath = result[0].ScdPath;
                     audioIndex = audio;
+                    showCandidates = false;
+                }
+                else
+                {
+                    showCandidates = result.Count > 0;
                 }
                 return result.Count == 0
                     ? L("action.discovery_none")
@@ -359,222 +374,6 @@ internal sealed partial class StudioWindow : Window, IDisposable
         return displayAction.Value.Name;
     }
 
-    private void DrawActions()
-    {
-        if (!morphRendering && !requestedCollection)
-            RefreshCollection();
-
-        var effectiveTrack = actionTrack ?? state.Current ?? selected;
-        ImGui.SameLine();
-        if (ImGui.SmallButton($"{T("action.repick_track")}##repick_track")) currentPage = lastLibrary;
-        ImGui.Separator();
-        ImGui.TextColored(Highlight, effectiveTrack?.Title ?? T("action.pick_track_prompt"));
-        if (effectiveTrack?.Online != null)
-            ImGui.TextWrapped(T("action.mod_auth_note"));
-
-        ImGui.BeginDisabled(publication is not null);
-        ImGui.BeginDisabled(discovery is not null || inspection is not null);
-        if (!morphRendering && penumbraDirectoryToBrowse is { } directory)
-        {
-            modPaths.Open(directory);
-            penumbraDirectoryToBrowse = null;
-        }
-        if (ImGui.Button($"{T("action.search_emote")}##search_emote")) emotePicker.Open();
-        ImGui.SameLine();
-        ImGui.TextUnformatted(ActionName());
-        if (ImGui.Button($"{T("action.pick_penumbra")}##pick_penumbra")) modPaths.Open(null);
-        ImGui.SameLine();
-        ImGui.BeginDisabled(actionId <= 0);
-        if (ImGui.Button($"{T("action.find_sound")}##find_sound")) FindSelectedAction();
-        ImGui.SameLine();
-        if (ImGui.Button($"{T("action.create_path")}##create_path")) CreateAudioPathForAction();
-        ImGui.EndDisabled();
-        if (scdPath.Length > 0)
-        {
-            ImGui.TextDisabled(T("action.path_summary", T(customTimelinePath.Length > 0 ? "action.badge_new" : "action.badge_template"), Path.GetFileName(scdPath), audioIndex));
-            Hint(scdPath);
-        }
-        if (candidates.Count > 0)
-            DrawAnimatedSection("action_candidates", $"{T("action.candidates_header", candidates.Count)}###candidates", DrawCandidates,
-                headerFlags: scdPath.Length == 0 ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None);
-        ImGui.EndDisabled();
-
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted(T("action.collection_label", collection?.DisplayName ?? T("action.collection_unread")));
-        ImGui.SameLine();
-        ImGui.BeginDisabled(collectionQuery != null);
-        if (ImGui.Button($"{T("common.refresh")}##refresh_col")) RefreshCollection();
-        ImGui.EndDisabled();
-        var validCollection = collection is { } choice && choice.Id != Guid.Empty;
-        if (validCollection && collection is { } current && config.CollectionId != current.Id)
-        {
-            ImGui.SameLine();
-            if (ImGui.Button($"{T("action.use_collection")}##use_col"))
-            {
-                config.CollectionId = current.Id;
-                Save();
-                actionStatus = L("action.collection_selected");
-            }
-        }
-        DrawAnimatedSection("action_audio", $"{T("action.audio_settings")}###action_audio", () =>
-        {
-            if (ImGui.Checkbox($"{T("action.scd_loop")}##scd_loop", ref scdLoop)) SetPlaybackOrder(scdLoop ? PlayOrder.RepeatOne : PlayOrder.Sequential);
-            Hint(T("action.scd_loop_hint"));
-            var audioTypeLbl = T("action.audio_type");
-            Combo($"{audioTypeLbl}##scd_audio_type", ref scdAudioType, AudioTypeLabels(),
-                MathF.Max(1f, ImGui.GetContentRegionAvail().X - MathF.Max(95 * G, ImGui.CalcTextSize(audioTypeLbl).X + 16 * G)));
-            ImGui.Checkbox($"{T("action.override_volume")}##scd_override_vol", ref scdOverrideVolume);
-            if (scdOverrideVolume)
-            {
-                ImGui.SameLine();
-                ImGui.SetNextItemWidth(-1);
-                ImGui.SliderFloat("##scdVolume", ref scdVolume, 0.1f, 2.0f, "%.2fx");
-            }
-        });
-        ImGui.BeginDisabled(discovery != null || inspection != null);
-        DrawAnimatedSection("action_advanced", $"{T("action.advanced")}###action_advanced", () =>
-        {
-            var changed = ImGui.Checkbox($"{T("action.emote_id_check")}##is_emote_id", ref emote);
-            ImGui.SameLine();
-            ImGui.SetNextItemWidth(140 * G);
-            if (ImGui.InputInt($"{T("action.action_emote_id")}##action_id", ref actionId) || changed)
-            {
-                candidates = [];
-                if (customTimelinePath.Length > 0) scdPath = "";
-                customTimelinePath = "";
-            }
-            ImGui.SetNextItemWidth(-1);
-            ImGui.InputTextWithHint("##scdPath", T("action.scd_path_hint"), ref scdPath, 255);
-            if (customTimelinePath.Length > 0)
-            {
-                ImGui.TextWrapped(T("action.custom_timeline", customTimelinePath));
-                if (ImGui.SmallButton($"{T("action.clear_timeline")}##clear_tl")) customTimelinePath = "";
-            }
-            ImGui.SetNextItemWidth(130 * G);
-            ImGui.InputInt($"{T("action.audio_index")}##audio_index", ref audioIndex);
-            ImGui.SameLine();
-            ImGui.BeginDisabled(!HasTemplate());
-            if (ImGui.Button($"{T("action.inspect_template")}##inspect_tpl")) InspectTemplate();
-            ImGui.EndDisabled();
-        });
-        ImGui.EndDisabled();
-        ImGui.Spacing();
-        var assigned = validCollection && collection?.Id == config.CollectionId;
-        var ready = assigned && effectiveTrack != null && HasTemplate() && inspection == null && discovery == null;
-        ImGui.TextWrapped(T(actionId > 0 ? "action.apply_desc_trigger" : "action.apply_desc_manual"));
-        var disableLbl = T("action.disable_btn");
-        var disableW = ImGui.CalcTextSize(disableLbl).X + ImGui.GetStyle().FramePadding.X * 2 + ImGui.GetStyle().ItemSpacing.X + 4 * G;
-        ImGui.BeginDisabled(!ready);
-        if (Primary($"{T(actionId > 0 ? "action.apply_trigger" : "action.apply_takeover")}##apply_action",
-            MathF.Max(120 * G, ImGui.GetContentRegionAvail().X - disableW)) && effectiveTrack != null)
-            EnableAnchoredAndTakeOver(effectiveTrack);
-        ImGui.EndDisabled();
-        ImGui.SameLine();
-        ImGui.BeginDisabled(!assigned);
-        if (ImGui.Button($"{disableLbl}##disable_action"))
-        {
-            DeactivateAnchoredMode(L("action.disabled_local"));
-            var id = config.CollectionId;
-            StartPublication(async token =>
-            {
-                await penumbra.DisableAsync(id, token).ConfigureAwait(false);
-                return L("action.disabled_future");
-            }, L("action.disabling"));
-        }
-        ImGui.EndDisabled();
-        ImGui.EndDisabled();
-        if (publication is not null && ImGui.Button($"{T("common.cancel")}##cancel_pub"))
-            publicationCancellation?.Cancel();
-        if (!actionStatus.IsEmpty)
-            ImGui.TextWrapped(actionStatus.Resolve());
-
-        if (!morphRendering && emotePicker.Draw() is { } chosenEmote)
-        {
-            emote = true;
-            actionId = checked((int)chosenEmote.Id);
-            scdPath = "";
-            customTimelinePath = "";
-            audioIndex = 0;
-            FindSelectedAction();
-        }
-        if (!morphRendering && modPaths.Draw() is { } path)
-        {
-            candidates = [];
-            customTimelinePath = "";
-            scdPath = path;
-            audioIndex = 0;
-            InspectTemplate();
-        }
-    }
-
-    private void FindSelectedAction()
-    {
-        candidates = [];
-        customTimelinePath = "";
-        var id = (uint)actionId;
-        var isEmote = emote;
-        discovery = Task.Run<IReadOnlyList<SoundCandidate>>(() => actions.Find(id, isEmote)
-            .Select(candidate => candidate with { AudioIndex = actions.FindAudioIndex(candidate) }).ToArray(), lifetime);
-        actionStatus = L("action.reading_client");
-    }
-
-    private void CreateAudioPathForAction()
-    {
-        if (actionId <= 0)
-        {
-            actionStatus = L("action.need_valid_id");
-            return;
-        }
-
-        var timeline = actions.FindPrimaryTimeline((uint)actionId, emote);
-        if (timeline is null)
-        {
-            actionStatus = L("action.no_timeline");
-            return;
-        }
-
-        candidates = [];
-        customTimelinePath = timeline.TimelinePath;
-        scdPath = $"sound/djstudio/{(emote ? "emote" : "action")}_{actionId}.scd";
-        audioIndex = 0;
-        actionStatus = L(timeline.ExistsInGame ? "action.created_path_preserve" : "action.created_path_simple", scdPath, timeline.TimelinePath);
-    }
-
-    private void InspectTemplate()
-    {
-        var path = NormalizedScdPath();
-        var index = audioIndex;
-        inspection = Task.Run(() => replacement.InspectAsync(path, index, lifetime), lifetime);
-        actionStatus = L("action.inspecting");
-    }
-
-    private void DrawCandidates()
-    {
-        if (candidates.Count == 0)
-            return;
-        if (ImGui.BeginChild("##action_candidates_list", new Vector2(0, Math.Min(candidates.Count, 6) * ImGui.GetTextLineHeightWithSpacing() + 8)))
-        {
-            for (var index = 0; index < candidates.Count; index++)
-            {
-                var candidate = candidates[index];
-                ImGui.PushID(index);
-                var sound = candidate.SoundIndex?.ToString() ?? T("common.unknown");
-                if (ImGui.Selectable($"{ImGuiLabel(candidate.Stage)} · {ImGuiLabel(candidate.ScdPath)} · Sound {sound}###candidate",
-                    candidate.ScdPath == NormalizedScdPath()))
-                {
-                    scdPath = candidate.ScdPath;
-                    customTimelinePath = "";
-                    audioIndex = candidate.AudioIndex ?? -1;
-                    if (audioIndex < 0)
-                        actionStatus = L("action.candidate_ambiguous");
-                }
-                Hint(candidate.ResourcePath);
-                ImGui.PopID();
-            }
-        }
-        ImGui.EndChild();
-    }
-
     private void DrawCache()
     {
         ImGui.BeginDisabled(import != null || download != null);
@@ -588,19 +387,61 @@ internal sealed partial class StudioWindow : Window, IDisposable
             cacheLimit = Math.Clamp(cacheLimit, 0, MusicCache.MaximumSongs);
         ImGui.SameLine();
         ImGui.BeginDisabled(cacheLimit == config.MusicCacheLimit);
-        if (ImGui.Button($"{T("storage.apply_limit")}##apply_cache_limit")) ApplyCacheSettings();
+        if (ImGui.Button($"{T("storage.apply_limit")}##apply_cache_limit")) ApplyMusicCacheSettings();
         ImGui.EndDisabled();
         ImGui.TextDisabled(T("storage.cache_limit_hint", MusicCache.MaximumSongs));
         ImGui.TextDisabled(T("storage.cache_keep_note"));
         ImGui.TextWrapped(cache.Status);
-        ImGui.PopTextWrapPos();
         if (ImGui.Button($"{T("storage.view_recent")}##view_recent_cfg")) currentPage = Page.Recent;
+
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+
+        ImGui.SetNextItemWidth(115 * G);
+        if (ImGui.InputInt($"{T("storage.scd_cache_limit_label")}##scd_cache_limit", ref scdCacheLimit, 1, 5))
+            scdCacheLimit = Math.Clamp(scdCacheLimit, 0, ScdCache.MaximumEntries);
+        ImGui.SameLine();
+        ImGui.BeginDisabled(scdCacheLimit == config.ScdCacheLimit);
+        if (ImGui.Button($"{T("storage.apply_limit")}##apply_scd_cache_limit")) ApplyScdCacheSettings();
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!scdCache.IsEnabled || scdCache.Count == 0);
+        if (ImGui.Button($"{T("storage.scd_cache_clear")}##clear_scd_cache")) _ = scdCache.ClearAsync(lifetime);
+        ImGui.EndDisabled();
+        ImGui.TextDisabled(T("storage.scd_cache_hint", ScdCache.MaximumEntries));
+        var scdCount = scdCache.Count;
+        var scdStatusText = scdCache.IsEnabled && scdCount > 0
+            ? T("storage.scd_cache_status_detail", scdCache.Status, scdCount, config.ScdCacheLimit, FormatCacheBytes(scdCache.TotalBytes))
+            : scdCache.Status;
+        ImGui.TextWrapped(scdStatusText);
+        ImGui.PopTextWrapPos();
     }
+
+    private static string FormatCacheBytes(long bytes) => bytes >= 1024L * 1024L
+        ? $"{bytes / (1024.0 * 1024.0):0.0} MB"
+        : $"{Math.Max(1, bytes / 1024.0):0} KB";
 
     private void ApplyCacheSettings()
     {
         config.MusicCacheLimit = cacheLimit;
+        config.ScdCacheLimit = scdCacheLimit;
         _ = cache.ConfigureAsync(config.MusicCacheFolder, cacheLimit);
+        _ = scdCache.ConfigureAsync(config.MusicCacheFolder, scdCacheLimit);
+        Save();
+    }
+
+    private void ApplyMusicCacheSettings()
+    {
+        config.MusicCacheLimit = cacheLimit;
+        _ = cache.ConfigureAsync(config.MusicCacheFolder, cacheLimit);
+        Save();
+    }
+
+    private void ApplyScdCacheSettings()
+    {
+        config.ScdCacheLimit = scdCacheLimit;
+        _ = scdCache.ConfigureAsync(config.MusicCacheFolder, scdCacheLimit);
         Save();
     }
 
@@ -790,123 +631,6 @@ internal sealed partial class StudioWindow : Window, IDisposable
         collection = null;
         actionStatus = L("action.querying_penumbra");
         collectionQuery = Task.Run(() => penumbra.GetLocalCollectionAsync(lifetime), lifetime);
-    }
-
-    private void EnableAnchoredAndTakeOver(Track track)
-    {
-        if (!TryBuildBinding(out var binding, out var error))
-        {
-            actionStatus = error;
-            return;
-        }
-
-        SaveBindingToConfig(binding);
-        ActivateAnchoredMode(binding);
-        actionTrack = null;
-        playback.PlayNow(track);
-        actionStatus = L("action.takeover_status", track.Title);
-        queueStatus = L("action.takeover_queue", LocalizedText.FromFunc(() => AnchoredDisplayName(binding)));
-    }
-
-    private void TryEnableAnchoredFromQueue(Track? currentTrack)
-    {
-        if (!TryBuildBinding(out var binding, out var error))
-        {
-            queueStatus = error;
-            actionStatus = queueStatus;
-            return;
-        }
-
-        SaveBindingToConfig(binding);
-        ActivateAnchoredMode(binding);
-        queueStatus = L("action.enabled_queue", LocalizedText.FromFunc(() => AnchoredDisplayName(binding)));
-        if (currentTrack is not null)
-            playback.PlayNow(currentTrack);
-    }
-
-    private void ActivateAnchoredMode(AnchoredBinding binding)
-    {
-        activeAnchored = binding;
-        pulsar.End();
-        if (scdLoop) playback.SetOrder(PlayOrder.RepeatOne);
-        playback.EnableAnchored(new AnchoredSession(binding, anchoredAction, replacement, penumbra, log, music),
-            token => penumbra.DisableAsync(binding.CollectionId, token));
-    }
-
-    private void DeactivateAnchoredMode(LocalizedText message)
-    {
-        activeAnchored = null;
-        pulsar.End();
-        playback.DisableAnchored();
-        queueStatus = message;
-    }
-
-    private bool TryBuildBinding(out AnchoredBinding binding, out LocalizedText error)
-    {
-        binding = null!;
-        var validCollection = collection is { } choice && choice.Id != Guid.Empty && choice.Id == config.CollectionId;
-        if (!validCollection)
-        {
-            error = L("action.err_need_collection");
-            return false;
-        }
-
-        if (!HasTemplate())
-        {
-            error = L("action.err_need_scd");
-            return false;
-        }
-
-        string validatedScd;
-        try
-        {
-            validatedScd = PenumbraModFiles.ValidateGamePath(NormalizedScdPath());
-        }
-        catch (ArgumentException ex)
-        {
-            error = ex.Message;
-            return false;
-        }
-
-        string? validatedTimeline = null;
-        var trimmedTimeline = NormalizedTimelinePath();
-        if (trimmedTimeline.Length > 0)
-        {
-            try
-            {
-                validatedTimeline = PenumbraModFiles.ValidateTimelinePath(trimmedTimeline);
-            }
-            catch (ArgumentException ex)
-            {
-                error = ex.Message;
-                return false;
-            }
-        }
-
-        var display = ActionName();
-
-        var soundOptions = new ScdSoundOptions(
-            Loop: scdLoop,
-            AudioType: (ScdAudioType)Math.Clamp(scdAudioType, 0, AudioTypeLabels().Length - 1),
-            Volume: scdOverrideVolume ? Math.Clamp(scdVolume, 0.1f, 2.0f) : null);
-
-        binding = new AnchoredBinding(actionId, emote, validatedScd, audioIndex, config.CollectionId, validatedTimeline, display, soundOptions);
-        error = LocalizedText.Empty;
-        return true;
-    }
-
-    private void SaveBindingToConfig(AnchoredBinding binding)
-    {
-        config.ScdPath = binding.ScdPath;
-        config.CustomTimelinePath = binding.TimelinePath ?? "";
-        config.AudioIndex = binding.AudioIndex;
-        config.ActionId = binding.ActionId;
-        config.Emote = binding.IsEmote;
-        config.ScdLoop = scdLoop;
-        config.ScdAudioType = scdAudioType;
-        config.ScdOverrideVolume = scdOverrideVolume;
-        config.ScdVolume = scdVolume;
-        Save();
     }
 
     private (int Id, bool Emote, string Lang, string Name)? displayAnchoredAction;

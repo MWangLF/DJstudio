@@ -13,7 +13,7 @@
   <a href="https://github.com/MWangLF/DJstudio"><img alt="Repo" src="https://img.shields.io/badge/GitHub-DJstudio-blue?style=flat-square"></a>
 </p>
 
-> **Latest Release [0.1.2.1](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.2.1)** · [Changelog](CHANGELOG.md) · [Install & Update](#install--update) · [Issues](https://github.com/MWangLF/DJstudio/issues)
+> **Latest Release [0.1.3.0](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.3.0)** · [Changelog](CHANGELOG.md) · [Install & Update](#install--update) · [Issues](https://github.com/MWangLF/DJstudio/issues)
 
 **DJstudio** is a Dalamud audio plugin for Final Fantasy XIV. It supports Simplified Chinese, English, Japanese, and Korean UI (automatically following the game client language, with instant switching in Settings). Built-in audio codecs require no FFmpeg and power local library management, online music search, public NetEase collection import, playback queue control, an expandable vinyl lyric preview, standalone floating lyrics, a live lyric editor, Honorific lyric titles, Penumbra action/emote audio replacement, and authorized Pulsar sharing via Lightless.
 
@@ -29,12 +29,13 @@
 - **Character Music Timeline & Honorific Lyric Titles**
   - Bottom timeline tracks modded audio currently playing on your character and its SCD loop points—even when actions are triggered manually.
   - Integrates with [Honorific](https://github.com/Caraxi/Honorific) to display the song title or synced lyrics (supporting per-track bindings, common lyrics, and same-name auto-matching; see [sample LRC](Examples/称号同步示例.lrc)), scoped strictly to active DJstudio replacements, Pulsar queue, or Beefweb playback.
-- **Penumbra Action Audio Replacement & Built-in Codecs**
-  - Search emotes/actions to resolve existing `.scd` audio paths or create standalone ones with lossless sound event injection into `.pap` / `.tmb` timelines—never modifying third-party source mods and automatically pruning obsolete files.
-  - Anchored Replacement mode publishes, redraws your character, triggers the bound action, and advances the queue when the in-game track finishes. Built-in NAudio / NVorbis / Media Foundation decoding and pure managed Ogg Vorbis / MS ADPCM encoding work out of the box.
+- **Penumbra Action Replacement, Presets & Temporary Mod Linking**
+  - Search emotes/actions to resolve existing `.scd` paths or create standalone ones with lossless sound event injection into `.pap` / `.tmb` timelines—never modifying third-party source mods and automatically pruning obsolete files.
+  - Manage Action Presets (each storing its own action, path, and linked mods) and Penumbra V5 temporary mod overrides (enable toggle, priority, single/multi option groups, or one-click import of currently enabled mods; automatically restored on disable, mode switch, or plugin unload).
+  - Anchored Replacement mode builds looping SCDs by default (decoupled from queue order, looping the final track while awaiting newly queued songs), automatically publishes, redraws your character, and triggers the bound action. Built-in NAudio / NVorbis / Media Foundation decoding and pure managed Ogg Vorbis / MS ADPCM encoding work out of the box.
 - **Online Search, Custom Sources & Local Storage**
   - Connects to the [GD Music Studio](https://music.gdstudio.xyz/) public developer API by default (with automatic public fallback for NetEase on HTTP 521–524), imports public NetEase albums/playlists (up to 5,000 tracks), and supports custom GD-compatible or JSON GET sources.
-  - Manages recent playback cache (`Cache`), authorized downloads (`Downloads`), and edited lyrics (`Lyrics`) inside a single `DJstudio` folder. **GD's public terms prohibit downloading, redistribution, and commercial use—only cache, save, or share content you are explicitly authorized to use.**
+  - Manages recent playback cache (`Cache`), SCD reuse cache (`ScdCache`, skipping redundant transcoding and stabilizing sync hashes for identical parameters), authorized downloads (`Downloads`), and edited lyrics (`Lyrics`) inside a single `DJstudio` folder. **GD's public terms prohibit downloading, redistribution, and commercial use—only cache, save, or share content you are explicitly authorized to use.**
 - **Pulsar Sync Broadcast & Beefweb Integration**
   - Broadcasts audio, title, and playback progress to paired Pulsar listeners via Lightless Sync (disabled by default; no local paths are transmitted; temporary files are cleaned up on exit).
   - Optionally follows and controls local foobar2000 playback through [Beefweb](https://github.com/hyperblast/beefweb) (with SSE live updates; credentials stay in memory only and are never saved to disk).

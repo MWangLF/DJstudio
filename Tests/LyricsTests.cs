@@ -559,6 +559,23 @@ internal static class LyricsTests
         var single = FloatingLyricSync.ComputeDisplayLines(floatLyrics, 7.0, 0, "Song", dualLine: false);
         Require(single.Primary == "第二句歌词" && single.Secondary == "" && single.ActiveIndex == 1,
             "FloatingLyricSync single-line mode suppresses secondary line");
+        var outroWithTitle = FloatingLyricSync.ComputeDisplayLines(floatLyrics, 20.0, 0, "Song", dualLine: true);
+        Require(outroWithTitle.Primary == "Song" && outroWithTitle.Secondary == "" && outroWithTitle.PrimaryProgress == 1f && !outroWithTitle.HasSyncedLyrics,
+            "FloatingLyricSync outro falls back to song title instead of jumping back to line 0");
+        var outroNoTitle = FloatingLyricSync.ComputeDisplayLines(floatLyrics, 20.0, 0, "", dualLine: true);
+        Require(outroNoTitle.Primary == "最后一句" && outroNoTitle.Secondary == "" && outroNoTitle.PrimaryProgress == 1f && outroNoTitle.ActiveIndex == 2,
+            "FloatingLyricSync outro without title holds last lyric at full progress");
+
+        var interludeLyrics = TimedLyrics.Parse("[00:00.00]\n[00:02.00]第一句\n[00:06.00]\n[00:15.00]第二句\n[00:20.00]第三句\n[00:24.00]");
+        var leadingBlank = FloatingLyricSync.ComputeDisplayLines(interludeLyrics, 1.0, 0, "Song", dualLine: true);
+        Require(leadingBlank.Primary == "第一句" && leadingBlank.Secondary == "第二句" && leadingBlank.PrimaryProgress == 0f,
+            "FloatingLyricSync leading blank timestamp previews upcoming non-empty lines instead of empty placeholder");
+        var interlude = FloatingLyricSync.ComputeDisplayLines(interludeLyrics, 10.0, 0, "Song", dualLine: true);
+        Require(interlude.Primary == "第二句" && interlude.Secondary == "第三句" && interlude.PrimaryProgress == 0f && interlude.ActiveIndex == -1,
+            "FloatingLyricSync interlude previews next verse instead of reverting to line 0");
+        var trailingBlank = FloatingLyricSync.ComputeDisplayLines(interludeLyrics, 25.0, 0, "Song", dualLine: true);
+        Require(trailingBlank.Primary == "Song" && trailingBlank.Secondary == "" && !trailingBlank.HasSyncedLyrics,
+            "FloatingLyricSync trailing empty timestamp falls back to song title");
         var fallback = FloatingLyricSync.ComputeDisplayLines(null, 3.0, 0, "纯音乐曲目", dualLine: true);
         Require(fallback.Primary == "纯音乐曲目" && fallback.Secondary == "" && fallback.PrimaryProgress == 1f && !fallback.HasSyncedLyrics,
             "FloatingLyricSync falls back to track title when no lyrics exist");

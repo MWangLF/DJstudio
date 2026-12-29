@@ -9,6 +9,9 @@ public interface IAnchoredSession
     Task<object> PrepareAsync(Track track, bool loop, CancellationToken token);
     Task<AnchoredOutcome> PlayAsync(Track track, bool loop, object? prepared, Action<string> status,
         Action started, CancellationToken token);
+    Task<AnchoredOutcome> PlayAsync(Track track, bool loop, object? prepared, Action<string> status,
+        Action started, Func<bool> canAdvance, Func<bool> canWaitForNext, CancellationToken token) =>
+        PlayAsync(track, loop, prepared, status, started, token);
 }
 
 public interface IAnchoredPlaybackSteps<TActor>

@@ -77,6 +77,20 @@ internal static class MusicCacheTests
             "cache-only lookup preserves LRU and eviction keeps downloads");
         Require((await registry.GetOnlineCoverAsync(Song("C"), default)).AsSpan().SequenceEqual(MusicHttpTests.Cover), "new cover cached");
         Require(cache.Recent.Select(x => x.Track.Id).SequenceEqual(["C", "A"]), "LRU order A B A C");
+        var audioBeforeTouch = handler.Audio;
+        var resolvesBeforeTouch = handler.Resolves;
+        await registry.TouchCachedAsync(Song("A"), default);
+        Require(cache.Recent.Select(x => x.Track.Id).SequenceEqual(["A", "C"]) &&
+            handler.Audio == audioBeforeTouch && handler.Resolves == resolvesBeforeTouch,
+            "TouchCachedAsync promotes cached song without network");
+        await registry.TouchCachedAsync(Song("A", 320), default);
+        await registry.TouchCachedAsync(Song("missing"), default);
+        await registry.TouchCachedAsync(new Track("local", "A", "", ""), default);
+        Require(cache.Recent.Select(x => x.Track.Id).SequenceEqual(["A", "C"]) &&
+            handler.Audio == audioBeforeTouch && handler.Resolves == resolvesBeforeTouch,
+            "TouchCachedAsync ignores bitrate mismatch, missing and local tracks");
+        await registry.TouchCachedAsync(Song("C"), default);
+        Require(cache.Recent.Select(x => x.Track.Id).SequenceEqual(["C", "A"]), "TouchCachedAsync restores C to front");
         Require(Directory.GetFiles(root, "*.dja").Length == 2 && Directory.GetFiles(root, "*.djmeta").Length == 2, "evict complete pair");
         await cache.ConfigureAsync(storage, 1);
         Require(cache.Recent.Single() is { Track.Id: "C", HasLyrics: true }, "reduce limit and restore index from DJstudio folder");

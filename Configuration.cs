@@ -22,7 +22,9 @@ public sealed class Configuration : IPluginConfiguration
     public int ActionId { get; set; }
     public bool Emote { get; set; }
     public Guid CollectionId { get; set; }
-    public bool ScdLoop { get; set; }
+    public bool ScdLoop { get; set; } = true;
+    public List<Core.Mods.ActionPreset> ActionPresets { get; set; } = [];
+    public Guid ActiveActionPresetId { get; set; }
     public Core.Playback.PlayOrder? PlaybackOrder { get; set; }
     public bool PulsarBeefweb { get; set; }
     public int BeefwebPort { get; set; } = 8880;
@@ -71,4 +73,5 @@ public sealed class Configuration : IPluginConfiguration
     public int OnlineBitrate { get; set; } = 128;
     public string MusicCacheFolder { get; set; } = "";
     public int MusicCacheLimit { get; set; } = 5;
+    public int ScdCacheLimit { get; set; } = 10;
 }

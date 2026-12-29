@@ -19,18 +19,24 @@ internal sealed class ModPathPicker(PenumbraBrowse browse, CancellationToken lif
     private LocalizedText error;
     private string modFilter = "";
     private string pathFilter = "";
+    private bool openRequested;
 
     public void Open(string? directory)
     {
         modFilter = "";
         pathFilter = "";
         Refresh(directory);
-        ImGui.OpenPopup(Popup);
+        openRequested = true;
     }
 
     public string? Draw()
     {
         Poll();
+        if (openRequested)
+        {
+            openRequested = false;
+            ImGui.OpenPopup(Popup);
+        }
         ImGui.SetNextWindowSize(new Vector2(760, 450), ImGuiCond.FirstUseEver);
         if (!ImGui.BeginPopupModal(Popup, ImGuiWindowFlags.NoSavedSettings))
             return null;

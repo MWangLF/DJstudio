@@ -70,6 +70,18 @@ public sealed class TrackSources(IEnumerable<ITrackSource> providers)
         return await decode(input).ConfigureAwait(false);
     }
 
+    public async Task TouchCachedAsync(Track track, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (track.Online == null) return;
+        try
+        {
+            if (Resolve(track) is OnlineProvider provider)
+                await Cache.TouchAsync(provider, track, token).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException) { /* Source may have been disabled before deferred LRU touch ran. */ }
+    }
+
     public async Task<byte[]?> GetOnlineCoverAsync(Track track, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

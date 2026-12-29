@@ -13,21 +13,30 @@ internal sealed class AnchoredSession(
     AnchoredAction action,
     ActionReplacement replacement,
     PenumbraPublisher publisher,
+    PenumbraModLinker modLinker,
     IPluginLog log,
     CharacterMusic music) : IAnchoredSession
 {
+    private volatile ScdSoundOptions soundOptions = binding.SoundOptions ?? new ScdSoundOptions();
+
+    public void UpdateSoundOptions(ScdSoundOptions options) => soundOptions = options;
+
     private AnchoredBinding WithLoop(bool loop) => binding with
     {
-        SoundOptions = (binding.SoundOptions ?? new ScdSoundOptions()) with { Loop = loop },
+        SoundOptions = soundOptions with { Loop = loop },
     };
 
     public Task<object> PrepareAsync(Track track, bool loop, CancellationToken token) =>
         replacement.PrepareAsync(WithLoop(loop), track, token);
 
+    public Task<AnchoredOutcome> PlayAsync(Track track, bool loop, object? prepared, Action<string> status,
+        Action started, CancellationToken token) =>
+        PlayAsync(track, loop, prepared, status, started, () => false, () => false, token);
+
     public async Task<AnchoredOutcome> PlayAsync(Track track, bool loop, object? prepared, Action<string> status,
-        Action started, CancellationToken token)
+        Action started, Func<bool> canAdvance, Func<bool> canWaitForNext, CancellationToken token)
     {
-        var steps = new AnchoredPlaybackSteps(WithLoop(loop), action, replacement, publisher, log, music, prepared);
+        var steps = new AnchoredPlaybackSteps(WithLoop(loop), action, replacement, publisher, modLinker, log, music, prepared, canAdvance, canWaitForNext);
         await AnchoredPipeline.RunAsync(track, steps, status, token).ConfigureAwait(false);
         using var watch = steps.Observation!;
         token.ThrowIfCancellationRequested();
@@ -51,9 +60,12 @@ internal sealed class AnchoredPlaybackSteps(
     AnchoredAction action,
     ActionReplacement replacement,
     PenumbraPublisher publisher,
+    PenumbraModLinker modLinker,
     IPluginLog log,
     CharacterMusic music,
-    object? prepared) : IAnchoredPlaybackSteps<ActorSnapshot>
+    object? prepared,
+    Func<bool>? canAdvance = null,
+    Func<bool>? canWaitForNext = null) : IAnchoredPlaybackSteps<ActorSnapshot>
 {
     private ActionReplacement.PublishedMusic? published;
     private Func<CancellationToken, Task>? remember;
@@ -87,6 +99,10 @@ internal sealed class AnchoredPlaybackSteps(
     {
         try
         {
+            // Apply temporary Penumbra mod associations first so template resolution and priority checks
+            // see the linked mod options, and DJstudio's generated audio mod always wins on the target SCD.
+            await modLinker.ApplyTemporaryAsync(binding.CollectionId, binding.ModAssociations ?? [], token).ConfigureAwait(false);
+
             byte[]? timelineBytes = null;
             if (binding.TimelinePath is not null)
                 timelineBytes = await replacement.BuildTimelineBytesAsync(binding.TimelinePath, binding.ScdPath, token).ConfigureAwait(false);
@@ -129,7 +145,7 @@ internal sealed class AnchoredPlaybackSteps(
                 throw new InvalidOperationException(I18n.T("audio.err_superseded"));
             TriggeredAction = await action.TriggerAsync(binding, actor, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            Observation = music.Observe(actor, published, binding, baseline);
+            Observation = music.Observe(actor, published, binding, baseline, canAdvance, canWaitForNext);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -13,7 +13,7 @@
   <a href="https://github.com/MWangLF/DJstudio"><img alt="Repo" src="https://img.shields.io/badge/GitHub-DJstudio-blue?style=flat-square"></a>
 </p>
 
-> **当前版本 [0.1.2.1](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.2.1)** · [更新记录](CHANGELOG.md) · [安装与更新](#安装与更新) · [反馈问题](https://github.com/MWangLF/DJstudio/issues)
+> **当前版本 [0.1.3.0](https://github.com/MWangLF/DJstudio/releases/tag/v0.1.3.0)** · [更新记录](CHANGELOG.md) · [安装与更新](#安装与更新) · [反馈问题](https://github.com/MWangLF/DJstudio/issues)
 
 **DJstudio** 是一款面向 FFXIV 的 Dalamud 音频插件。支持简体中文、English、日本語、한국어四语界面（默认跟随游戏语言，可在设置中即时切换）。内置完整音频编解码（无需 FFmpeg），支持本地曲库、联网搜歌、网易云公开列表导入与播放队列管理，提供展开式黑胶歌词预览、独立悬浮歌词、实时歌词编辑器与 Honorific 歌词称号联动，并可通过 Penumbra 替换动作/表情音乐，或经 Lightless 向 Pulsar 同步分享已获授权的音乐。
 
@@ -29,12 +29,13 @@
 - **角色音乐时间轴与 Honorific 歌词称号**
   - 底部时间轴实时跟随本机角色正在播放的 Mod 曲目进度与 SCD 循环区间，手动触发动作也可查看。
   - 启用 [Honorific](https://github.com/Caraxi/Honorific) 后可同步显示歌名或时间戳歌词（支持单曲绑定、公共歌词与同名自动匹配，附[示例 LRC](Examples/称号同步示例.lrc)），仅针对本机实际播放的 DJstudio 替换音轨、Pulsar 队列或 Beefweb 生效。
-- **Penumbra 动作音效替换与内置编解码**
-  - 支持搜索表情/动作并解析或新建独立 `.scd` 音频路径，向 `.pap` / `.tmb` 无损注入音效事件，不修改其他源模组并自动清理旧文件。
-  - 锚定替换模式自动发布、重绘角色并触发绑定动作，随游戏音轨进度自动切歌；内置 NAudio / NVorbis / Media Foundation 解码及纯托管 Ogg Vorbis / MS ADPCM 编码，开箱即用。
+- **Penumbra 动作音效替换、动作预设与临时模组联动**
+  - 支持搜索表情/动作并解析原模组/游戏 `.scd` 路径或新建独立音频路径，向 `.pap` / `.tmb` 无损注入音效事件，不修改其他源模组并自动清理旧文件。
+  - 支持动作预设管理（每个预设独立保存动作、路径与联动模组）以及 Penumbra V5 临时模组联动（可配置启用状态、优先级与单选/多选选项组，或一键导入当前已启用模组；停用、切模式或卸载时自动还原）。
+  - 锚定替换模式默认生成循环 SCD（与播放顺序解耦，队列末曲循环等待新曲追加），自动发布、重绘角色并触发绑定动作；内置 NAudio / NVorbis / Media Foundation 解码及纯托管 Ogg Vorbis / MS ADPCM 编码，开箱即用。
 - **联网搜歌、自定义音源与本地存储**
   - 默认接入 [GD 音乐台国际版](https://music.gdstudio.xyz/)公开开发者接口（网易云 521～524 时可自动回退公开备用线路），支持导入网易云公开专辑/歌单（最多 5,000 首），并支持添加自定义 GD 兼容或 JSON GET 音源。
-  - 可在 `DJstudio` 文件夹下自动管理最近播放缓存（`Cache`）、授权下载（`Downloads`）与已编辑歌词（`Lyrics`）。**GD 公开条款禁止下载、传播及商用，请仅对已获权利人明确授权的内容执行保存、缓存或分享。**
+  - 可在 `DJstudio` 文件夹下自动管理最近播放缓存（`Cache`）、SCD 复用缓存（`ScdCache`，同曲同参数跳过重复转码并稳定同步哈希）、授权下载（`Downloads`）与已编辑歌词（`Lyrics`）。**GD 公开条款禁止下载、传播及商用，请仅对已获权利人明确授权的内容执行保存、缓存或分享。**
 - **Pulsar 同步广播与 Beefweb 联动**
   - 通过 Lightless Sync 向已配对并允许同步的 Pulsar 用户广播音频、歌名与进度（默认关闭，广播不含本机路径，退出自动清理临时文件）。
   - 可选跟随本机 foobar2000 的 [Beefweb](https://github.com/hyperblast/beefweb) 播放与控制（支持 SSE 实时更新，认证密码仅存内存不落盘）。

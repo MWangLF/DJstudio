@@ -449,6 +449,7 @@ internal static class OrderTests
         Check(ids.Distinct().Count() == 3, "shuffle preserves queue items");
         foreach (var id in ids) queue.Remove(id);
         queue.SetOrder(PlayOrder.Sequential);
+        queue.SetScdLoop(false);
         var anchor = new Anchor();
         queue.EnableAnchored(anchor);
         queue.PlayNow(Song("A"));

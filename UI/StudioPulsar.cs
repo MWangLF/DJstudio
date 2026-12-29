@@ -49,7 +49,6 @@ internal sealed partial class StudioWindow
     {
         playback.SetOrder(order);
         config.PlaybackOrder = order;
-        config.ScdLoop = scdLoop = order == PlayOrder.RepeatOne;
         Save();
     }
 
@@ -127,8 +126,12 @@ internal sealed partial class StudioWindow
         ImGui.BeginDisabled(!pulsar.Ready);
         if (Primary($"{T("pulsar.confirm_ok")}##ok_bc"))
         {
+            var wasAnchored = activeAnchored != null || playback.Snapshot().Mode == PlaybackMode.Anchored;
             pulsar.Begin(config, beefwebPassword);
             activeAnchored = null;
+            activeAnchoredSession = null;
+            if (wasAnchored || modLinker.TrackedCount > 0)
+                _ = modLinker.ClearAllTemporaryAsync(lifetime);
             queueStatus = "";
             ImGui.CloseCurrentPopup();
         }

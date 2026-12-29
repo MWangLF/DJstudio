@@ -43,10 +43,11 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
     // Only the Framework thread samples native data. Waiters receive asynchronous notifications,
     // never references to the pool, the mutable frame or a character pointer to dereference.
     internal sealed class Observation(CharacterMusic owner, ActorSnapshot expected, ActionReplacement.PublishedMusic published,
-        AnchoredBinding binding, long baseline) : IDisposable
+        AnchoredBinding binding, long baseline, Func<bool>? canAdvance = null, Func<bool>? canWaitForNext = null) : IDisposable
     {
         private readonly AnchoredMonitor monitor = new(published.File, published.AudioIndex, baseline,
-            binding.SoundOptions?.Loop == true, binding.ActionId <= 0, binding.IsEmote ? binding.ActionId : 0, Environment.TickCount64);
+            binding.SoundOptions?.Loop == true, binding.ActionId <= 0, binding.IsEmote ? binding.ActionId : 0,
+            Environment.TickCount64, canAdvance, canWaitForNext);
         private readonly TaskCompletionSource<bool> heard = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<AnchoredOutcome> finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal Task<bool> Heard => heard.Task;
@@ -74,9 +75,9 @@ internal sealed class CharacterMusic(IClientState client, IObjectTable objects, 
     }
 
     internal Observation Observe(ActorSnapshot expected, ActionReplacement.PublishedMusic published,
-        AnchoredBinding binding, long baseline)
+        AnchoredBinding binding, long baseline, Func<bool>? canAdvance = null, Func<bool>? canWaitForNext = null)
     {
-        var next = new Observation(this, expected, published, binding, baseline);
+        var next = new Observation(this, expected, published, binding, baseline, canAdvance, canWaitForNext);
         Interlocked.Exchange(ref observation, next)?.Dispose();
         if (disposed) next.Dispose();
         return next;

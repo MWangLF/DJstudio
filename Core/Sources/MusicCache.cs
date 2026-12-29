@@ -55,8 +55,9 @@ public sealed class MusicCache : IDisposable
         var next = string.IsNullOrWhiteSpace(folder) || limit <= 0 ? null :
             new Session(MusicStorage.CacheDirectory(folder), Math.Min(limit, MaximumSongs));
         var old = Interlocked.Exchange(ref current, next);
+        // Cancel only (do not Dispose immediately): concurrent InitializeAsync/CoverAsync/FetchAsync tasks
+        // may still link or register on old.Token, and an untimed CTS without WaitHandle holds no OS handles.
         old?.Stop.Cancel();
-        old?.Stop.Dispose();
         recent = [];
         statusKey = next == null ? "cache.disabled" : "cache.loading";
         return next == null ? Task.CompletedTask : Task.Run(() => InitializeAsync(next, folder));
@@ -182,6 +183,29 @@ public sealed class MusicCache : IDisposable
         if (session == null || track.Online == null || source.Id != track.SourceId) return null;
         await session.Ready.Task.WaitAsync(token).ConfigureAwait(false);
         return await ReadAsync(session, source, track, Key(track), token).ConfigureAwait(false);
+    }
+
+    /// <summary>Refreshes the LRU timestamp of an already-cached song without touching the network.</summary>
+    public async Task TouchAsync(OnlineProvider source, Track track, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var session = current;
+        if (session == null || track.Online == null || source.Id != track.SourceId) return;
+        await session.Ready.Task.WaitAsync(token).ConfigureAwait(false);
+        await disk.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var key = Key(track);
+            if (current != session || !session.Entries.TryGetValue(key, out var old) ||
+                old.Provider != source.CacheIdentity || old.Track.Online?.Bitrate != track.Online.Bitrate)
+                return;
+            CheckRoot(session);
+            session.LastUse = Math.Max(session.LastUse + 1, DateTime.UtcNow.Ticks);
+            await SaveAsync(session, key, old with { Played = session.LastUse }, token).ConfigureAwait(false);
+            Update(session, "cache.hit");
+        }
+        catch (Exception ex) when (IsDiskError(ex)) { Unavailable(session); }
+        finally { disk.Release(); }
     }
 
     // Serialize disk changes, but never hold the lock while waiting for a network response or decoding music.

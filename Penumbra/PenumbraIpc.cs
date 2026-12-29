@@ -34,12 +34,21 @@ internal sealed class PenumbraIpc(IDalamudPluginInterface pluginInterface)
         pluginInterface.GetIpcSubscriber<string, string, bool, (int, Dictionary<Guid, (bool, int, Dictionary<string, List<string>>, bool, bool)>)>("Penumbra.GetSettingsInAllCollections");
     private readonly ICallGateSubscriber<Guid, string, string, int, (int Code, (bool ForceInherit, bool Enabled, int Priority, Dictionary<string, List<string>> Options)? Settings, string Source)> temporarySettings =
         pluginInterface.GetIpcSubscriber<Guid, string, string, int, (int, (bool, bool, int, Dictionary<string, List<string>>)?, string)>("Penumbra.QueryTemporaryModSettings.V5");
+    private readonly ICallGateSubscriber<string, string, IReadOnlyDictionary<string, (string[], int)>?> availableSettings =
+        pluginInterface.GetIpcSubscriber<string, string, IReadOnlyDictionary<string, (string[], int)>?>("Penumbra.GetAvailableModSettings.V5");
+    private readonly ICallGateSubscriber<Guid, string, string, (bool, bool, int, IReadOnlyDictionary<string, IReadOnlyList<string>>), string, int, int> setTemporarySettings =
+        pluginInterface.GetIpcSubscriber<Guid, string, string, (bool, bool, int, IReadOnlyDictionary<string, IReadOnlyList<string>>), string, int, int>("Penumbra.SetTemporaryModSettings.V5");
+    private readonly ICallGateSubscriber<Guid, string, string, int, int> removeTemporarySettings =
+        pluginInterface.GetIpcSubscriber<Guid, string, string, int, int>("Penumbra.RemoveTemporaryModSettings.V5");
+    private readonly ICallGateSubscriber<Guid, int, int> removeAllTemporarySettings =
+        pluginInterface.GetIpcSubscriber<Guid, int, int>("Penumbra.RemoveAllTemporaryModSettings.V5");
     private readonly ICallGateSubscriber<int, int, object> redrawObject =
         pluginInterface.GetIpcSubscriber<int, int, object>("Penumbra.RedrawObject.V5");
     private readonly ICallGateSubscriber<nint, int, object> gameObjectRedrawn =
         pluginInterface.GetIpcSubscriber<nint, int, object>("Penumbra.GameObjectRedrawn");
 
     internal readonly record struct Setting(bool Enabled, int Priority);
+    internal sealed record FullSetting(bool Enabled, int Priority, Dictionary<string, List<string>> Options, bool Inherited);
 
     public void CheckVersion()
     {
@@ -70,6 +79,36 @@ internal sealed class PenumbraIpc(IDalamudPluginInterface pluginInterface)
         if (!redrawObject.HasAction)
             throw new InvalidOperationException(I18n.T("penumbra.err_ipc_redraw"));
     }
+
+    public bool HasModLinkEndpoints =>
+        modList.HasFunction && availableSettings.HasFunction && currentSettings.HasFunction &&
+        setTemporarySettings.HasFunction && removeTemporarySettings.HasFunction;
+
+    public void CheckModLinkEndpoints()
+    {
+        if (!HasModLinkEndpoints)
+            throw new InvalidOperationException(I18n.T("penumbra.err_ipc_modlink"));
+    }
+
+    public IReadOnlyDictionary<string, (string[] Options, int GroupType)>? GetAvailableSettings(string directory)
+        => availableSettings.InvokeFunc(directory, string.Empty);
+
+    public FullSetting? ReadFullSetting(Guid collection, string directory, bool ownOnly = false)
+    {
+        var (code, setting) = currentSettings.InvokeFunc(collection, directory, string.Empty, ownOnly);
+        if (code != 0 || setting is not { } result) return null;
+        return new FullSetting(result.Enabled, result.Priority, result.Options ?? [], result.Inherited);
+    }
+
+    public int TrySetTemporarySetting(Guid collection, string directory, bool enabled, int priority,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> settings, string source, int key)
+        => setTemporarySettings.InvokeFunc(collection, directory, string.Empty, (false, enabled, priority, settings), source, key);
+
+    public int TryRemoveTemporarySetting(Guid collection, string directory, int key)
+        => removeTemporarySettings.InvokeFunc(collection, directory, string.Empty, key);
+
+    public int TryRemoveAllTemporarySettings(Guid collection, int key)
+        => removeAllTemporarySettings.InvokeFunc(collection, key);
 
     public void RedrawObject(int objectIndex) => redrawObject.InvokeAction(objectIndex, 0);
 

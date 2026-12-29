@@ -14,6 +14,9 @@ public static class MusicStorage
     public static string CacheDirectory(string folder) => string.IsNullOrWhiteSpace(folder)
         ? "" : Path.Combine(Root(folder), "Cache");
 
+    public static string ScdCacheDirectory(string folder) => string.IsNullOrWhiteSpace(folder)
+        ? "" : Path.Combine(Root(folder), "ScdCache");
+
     public static string DownloadDirectory(string folder, bool gd) => string.IsNullOrWhiteSpace(folder)
         ? "" : Path.Combine(Root(folder), "Downloads", gd ? "GD音乐台" : "其他音源");
 
