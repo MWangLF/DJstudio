@@ -1,6 +1,7 @@
 using Dalamud.Plugin.Services;
 using DJstudio.Core;
 using DJstudio.Core.Audio;
+using DJstudio.Core.Mods;
 using DJstudio.Core.Playback;
 using DJstudio.Core.Sources;
 using DJstudio.Game;
@@ -17,17 +18,56 @@ internal sealed class AnchoredSession(
     IPluginLog log,
     CharacterMusic music) : IAnchoredSession
 {
-    private volatile ScdSoundOptions soundOptions = binding.SoundOptions ?? new ScdSoundOptions();
+    private readonly object bindingLock = new();
+    private AnchoredBinding pendingBinding = binding;
+    private AnchoredBinding appliedBinding = binding;
+    private Guid lastPublishedCollection = binding.CollectionId;
+    private ScdSoundOptions soundOptions = binding.SoundOptions ?? new ScdSoundOptions();
 
-    public void UpdateSoundOptions(ScdSoundOptions options) => soundOptions = options;
+    public AnchoredBinding PendingBinding { get { lock (bindingLock) return pendingBinding; } }
+    public AnchoredBinding AppliedBinding { get { lock (bindingLock) return appliedBinding; } }
+    public Guid ActiveCollectionId { get { lock (bindingLock) return lastPublishedCollection; } }
 
-    private AnchoredBinding WithLoop(bool loop) => binding with
+    public bool CanPrepare
     {
-        SoundOptions = soundOptions with { Loop = loop },
-    };
+        get
+        {
+            lock (bindingLock)
+                return ActionPresetStore.SameAssociations(pendingBinding.ModAssociations, appliedBinding.ModAssociations);
+        }
+    }
+
+    public void UpdateSoundOptions(ScdSoundOptions options)
+    {
+        lock (bindingLock)
+        {
+            soundOptions = options;
+            pendingBinding = pendingBinding with { SoundOptions = options };
+            appliedBinding = appliedBinding with { SoundOptions = options };
+        }
+    }
+
+    public void UpdatePendingBinding(AnchoredBinding next)
+    {
+        lock (bindingLock)
+        {
+            pendingBinding = next with { SoundOptions = soundOptions };
+        }
+    }
+
+    private AnchoredBinding ResolveBinding(bool loop)
+    {
+        lock (bindingLock)
+        {
+            return pendingBinding with
+            {
+                SoundOptions = soundOptions with { Loop = loop },
+            };
+        }
+    }
 
     public Task<object> PrepareAsync(Track track, bool loop, CancellationToken token) =>
-        replacement.PrepareAsync(WithLoop(loop), track, token);
+        replacement.PrepareAsync(ResolveBinding(loop), track, token);
 
     public Task<AnchoredOutcome> PlayAsync(Track track, bool loop, object? prepared, Action<string> status,
         Action started, CancellationToken token) =>
@@ -36,10 +76,13 @@ internal sealed class AnchoredSession(
     public async Task<AnchoredOutcome> PlayAsync(Track track, bool loop, object? prepared, Action<string> status,
         Action started, Func<bool> canAdvance, Func<bool> canWaitForNext, CancellationToken token)
     {
-        var steps = new AnchoredPlaybackSteps(WithLoop(loop), action, replacement, publisher, modLinker, log, music, prepared, canAdvance, canWaitForNext);
+        var current = ResolveBinding(loop);
+        lock (bindingLock) lastPublishedCollection = current.CollectionId;
+        var steps = new AnchoredPlaybackSteps(current, action, replacement, publisher, modLinker, log, music, prepared, canAdvance, canWaitForNext);
         await AnchoredPipeline.RunAsync(track, steps, status, token).ConfigureAwait(false);
         using var watch = steps.Observation!;
         token.ThrowIfCancellationRequested();
+        lock (bindingLock) appliedBinding = current;
         status(I18n.T(steps.TriggeredAction ? "common.playing" : "audio.manual_trigger"));
         started();
         if (await watch.Heard.WaitAsync(token).ConfigureAwait(false))

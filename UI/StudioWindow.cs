@@ -302,6 +302,8 @@ internal sealed partial class StudioWindow : Window, IDisposable
                 return L(result.IndividualSet ? "action.collection_indiv" : "action.collection_shared");
             });
         }
+        SyncAppliedAnchoredBinding();
+        SyncPendingAnchoredBinding();
         if (publication is { IsCompleted: true } publicationTask)
         {
             publication = null;

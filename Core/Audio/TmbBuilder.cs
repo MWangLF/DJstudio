@@ -274,9 +274,11 @@ public static class TmbBuilder
                     ShiftOptionalOffset(output, recOffset, 20, oldRecordsEnd, oldLength);
                     break;
                 case "C009" when recSize == 0x18:
-                case "C010" when recSize >= 0x18:
                 case "C063" when recSize == C063Size:
                     ShiftOptionalOffset(output, recOffset, 20, oldRecordsEnd, oldLength);
+                    break;
+                case "C010" when recSize >= 0x28:
+                    ShiftOptionalOffset(output, recOffset, 32, oldRecordsEnd, oldLength);
                     break;
                 case "C012" when recSize == 0x48:
                 case "C173" when recSize == 0x44:

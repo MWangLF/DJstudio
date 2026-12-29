@@ -192,6 +192,18 @@ public static class ActionPresetStore
         return changed;
     }
 
+    public static bool SameAssociations(
+        IReadOnlyList<PenumbraModAssociation>? left,
+        IReadOnlyList<PenumbraModAssociation>? right)
+    {
+        var a = left ?? [];
+        var b = right ?? [];
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+            if (!a[i].ContentEquals(b[i])) return false;
+        return true;
+    }
+
     public static bool SameContent(ActionPreset a, ActionPreset b)
     {
         if (a.ActionId != b.ActionId || a.IsEmote != b.IsEmote || a.AudioIndex != b.AudioIndex)
@@ -200,12 +212,7 @@ public static class ActionPresetStore
             return false;
         if (!string.Equals((a.CustomTimelinePath ?? "").Trim(), (b.CustomTimelinePath ?? "").Trim(), StringComparison.OrdinalIgnoreCase))
             return false;
-        var left = a.ModAssociations ?? [];
-        var right = b.ModAssociations ?? [];
-        if (left.Count != right.Count) return false;
-        for (var i = 0; i < left.Count; i++)
-            if (!left[i].ContentEquals(right[i])) return false;
-        return true;
+        return SameAssociations(a.ModAssociations, b.ModAssociations);
     }
 
     public static IReadOnlyList<(Guid CollectionId, string ModDirectory)> ComputeTempRemovals(

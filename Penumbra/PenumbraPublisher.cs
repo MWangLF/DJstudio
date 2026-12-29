@@ -15,6 +15,7 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
 {
     private const int DefaultModPriority = 999;
     private static readonly TimeSpan RedrawTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan PostRedrawSettleDelay = TimeSpan.FromMilliseconds(250);
     private readonly PenumbraIpc ipc = new(pluginInterface);
     private readonly SemaphoreSlim operation = new(1, 1);
 
@@ -247,6 +248,10 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
             {
                 await framework.RunOnFrameworkThread(() => ipc.UnsubscribeRedrawn(OnRedrawn)).ConfigureAwait(false);
             }
+
+            // Allow the freshly recreated DrawObject and its VFX skeleton bind points to settle for a few
+            // frames before TriggerAsync fires ExecuteEmote, preventing frame-0 / start VFX from being dropped.
+            await Task.Delay(PostRedrawSettleDelay, token).ConfigureAwait(false);
 
             await OnFramework(() =>
             {

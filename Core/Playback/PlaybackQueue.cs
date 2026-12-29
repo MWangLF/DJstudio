@@ -197,6 +197,16 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
         }
     }
 
+    public void RefreshAnchoredPreparation()
+    {
+        lock (sync)
+        {
+            if (disposed || mode != PlaybackMode.Anchored || anchored == null) return;
+            CancelPreparation();
+            RefreshPreparation();
+        }
+    }
+
     public void EnableAnchored(IAnchoredSession session, Func<CancellationToken, Task>? stop = null)
     {
         ArgumentNullException.ThrowIfNull(session);
@@ -552,7 +562,7 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
     private void RefreshPreparation()
     {
         if (current is not { Active: true, Anchor: { } anchor, Interrupted: false } run) return;
-        if (order == PlayOrder.RepeatOne)
+        if (order == PlayOrder.RepeatOne || !anchor.CanPrepare)
         {
             CancelPreparation();
             return;

@@ -18,7 +18,20 @@ internal sealed record AnchoredBinding(
     string? TimelinePath,
     string DisplayName,
     DJstudio.Core.Audio.ScdSoundOptions? SoundOptions = null,
-    IReadOnlyList<DJstudio.Core.Mods.PenumbraModAssociation>? ModAssociations = null);
+    IReadOnlyList<DJstudio.Core.Mods.PenumbraModAssociation>? ModAssociations = null)
+{
+    public bool SameTargetAndMods(AnchoredBinding? other)
+    {
+        if (other is null) return false;
+        return ActionId == other.ActionId
+            && IsEmote == other.IsEmote
+            && AudioIndex == other.AudioIndex
+            && CollectionId == other.CollectionId
+            && string.Equals(ScdPath, other.ScdPath, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(TimelinePath ?? "", other.TimelinePath ?? "", StringComparison.OrdinalIgnoreCase)
+            && DJstudio.Core.Mods.ActionPresetStore.SameAssociations(ModAssociations, other.ModAssociations);
+    }
+}
 
 internal sealed class AnchoredAction(
     IFramework framework,

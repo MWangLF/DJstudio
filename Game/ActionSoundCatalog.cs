@@ -1,7 +1,6 @@
-using System.Buffers.Binary;
-using System.Text;
 using Dalamud.Plugin.Services;
 using DJstudio.Core;
+using DJstudio.Core.Audio;
 using Lumina.Data.Files;
 using Lumina.Data.Parsing.Scd;
 using Lumina.Excel.Sheets;
@@ -18,10 +17,7 @@ internal sealed record PrimaryTimeline(string TimelinePath, bool ExistsInGame);
 
 internal sealed class ActionSoundCatalog(IDataManager data)
 {
-    private const int MaxResourceSize = 8 * 1024 * 1024;
-    private const int MaxTimelineRecords = 8192;
-    private const int MaxPapAnimations = 256;
-    private const int MaxPathLength = 260;
+    private const int MaxResourceSize = TimelineSoundReader.DefaultMaxResourceBytes;
     private const int MaxCandidates = 256;
 
     public string DisplayName(int id, bool emote)
@@ -34,10 +30,94 @@ internal sealed class ActionSoundCatalog(IDataManager data)
     }
 
     /// <summary>
-    /// Finds sound references for an Action or Emote sheet row. ResourcePath is the TMB, PAP,
-    /// or AVFX containing the sound reference. SoundIndex is the SCD sound index, if present.
+    /// Finds sound references for an Action or Emote sheet row using vanilla/default game data.
     /// </summary>
-    public IReadOnlyList<SoundCandidate> Find(uint rowId, bool emote)
+    public IReadOnlyList<SoundCandidate> Find(uint rowId, bool emote) =>
+        FindCoreAsync(rowId, emote, publisher: null, CancellationToken.None).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// Finds sound references for an Action or Emote sheet row, resolving modded .pap/.tmb/.avfx
+    /// files through Penumbra so large stage PAPs and audio-free placeholder SCD paths are discovered.
+    /// </summary>
+    public Task<IReadOnlyList<SoundCandidate>> FindAsync(uint rowId, bool emote,
+        Penumbra.PenumbraPublisher publisher, CancellationToken token) =>
+        FindCoreAsync(rowId, emote, publisher, token);
+
+    private async Task<IReadOnlyList<SoundCandidate>> FindCoreAsync(uint rowId, bool emote,
+        Penumbra.PenumbraPublisher? publisher, CancellationToken token)
+    {
+        var resources = CollectResources(rowId, emote);
+        var timelines = new Dictionary<string, (TimelineReferences Refs, bool IsModded)>();
+        var effects = new Dictionary<string, (List<TimelineSoundRef> Sounds, bool IsModded)>();
+        var scdExists = new Dictionary<string, bool>();
+        var seen = new HashSet<SoundCandidate>();
+        var candidates = new List<SoundCandidate>();
+
+        foreach (var (stage, path) in resources)
+        {
+            token.ThrowIfCancellationRequested();
+            if (candidates.Count >= MaxCandidates)
+                break;
+
+            if (path.EndsWith(".avfx", StringComparison.Ordinal))
+            {
+                await AddEffectAsync(stage, path).ConfigureAwait(false);
+                continue;
+            }
+
+            if (!timelines.TryGetValue(path, out var entry))
+            {
+                entry = await ReadTimelineResourceAsync(path, publisher, token).ConfigureAwait(false);
+                timelines.Add(path, entry);
+            }
+
+            AddSounds(stage, path, entry.Refs.Sounds, entry.IsModded, isEffect: false);
+            foreach (var effect in entry.Refs.Effects.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                token.ThrowIfCancellationRequested();
+                if (candidates.Count >= MaxCandidates)
+                    break;
+                await AddEffectAsync(stage, effect).ConfigureAwait(false);
+            }
+        }
+
+        return candidates.AsReadOnly();
+
+        async Task AddEffectAsync(string stage, string path)
+        {
+            if (!effects.TryGetValue(path, out var entry))
+            {
+                entry = await ReadEffectResourceAsync(path, publisher, token).ConfigureAwait(false);
+                effects.Add(path, entry);
+            }
+
+            AddSounds(stage, path, entry.Sounds, entry.IsModded, isEffect: true);
+        }
+
+        void AddSounds(string stage, string resource, List<TimelineSoundRef> sounds, bool isModded, bool isEffect)
+        {
+            foreach (var sound in sounds)
+            {
+                if (candidates.Count >= MaxCandidates)
+                    return;
+
+                if (!scdExists.TryGetValue(sound.Path, out var exists))
+                {
+                    exists = data.FileExists(sound.Path);
+                    scdExists.Add(sound.Path, exists);
+                }
+
+                // Allow virtual/placeholder SCD paths referenced by modded timelines (e.g. audio-free stage packs)
+                // even when no .scd file exists on disk yet.
+                var allowVirtual = isModded && (!isEffect || !sound.Path.StartsWith("sound/vfx/", StringComparison.OrdinalIgnoreCase));
+                var candidate = new SoundCandidate(stage, resource, sound.Path, sound.Index);
+                if ((exists || allowVirtual) && seen.Add(candidate))
+                    candidates.Add(candidate);
+            }
+        }
+    }
+
+    private List<(string Stage, string Path)> CollectResources(uint rowId, bool emote)
     {
         var resources = new List<(string Stage, string Path)>();
         if (emote)
@@ -68,42 +148,7 @@ internal sealed class ActionSoundCatalog(IDataManager data)
             AddResource("Weapon", end?.WeaponTimeline.ValueNullable?.File.ToString(), ".tmb");
         }
 
-        var timelines = new Dictionary<string, TimelineReferences>();
-        var effects = new Dictionary<string, List<SoundReference>>();
-        var scdExists = new Dictionary<string, bool>();
-        var seen = new HashSet<SoundCandidate>();
-        var candidates = new List<SoundCandidate>();
-
-        foreach (var (stage, path) in resources)
-        {
-            if (candidates.Count >= MaxCandidates)
-                break;
-
-            if (path.EndsWith(".avfx", StringComparison.Ordinal))
-            {
-                AddEffect(stage, path);
-                continue;
-            }
-
-            if (!timelines.TryGetValue(path, out var references))
-            {
-                var bytes = ReadResource(path);
-                references = path.EndsWith(".pap", StringComparison.Ordinal)
-                    ? ReadPapTimelines(bytes)
-                    : ReadTimeline(bytes);
-                timelines.Add(path, references);
-            }
-
-            AddSounds(stage, path, references.Sounds);
-            foreach (var effect in references.Effects)
-            {
-                if (candidates.Count >= MaxCandidates)
-                    break;
-                AddEffect(stage, effect);
-            }
-        }
-
-        return candidates.AsReadOnly();
+        return resources;
 
         void AddResource(string stage, string? key, string extension)
         {
@@ -116,47 +161,17 @@ internal sealed class ActionSoundCatalog(IDataManager data)
                 ".pap" => "chara/human/c0101/animation/a0001/bt_common/",
                 _ => "vfx/common/eff/",
             };
-            var path = NormalizePath(root + key + extension, extension);
+            var path = TimelineSoundReader.NormalizePath(root + key + extension, extension);
             if (path != null)
                 resources.Add((stage, path));
-        }
-
-        void AddEffect(string stage, string path)
-        {
-            if (!effects.TryGetValue(path, out var sounds))
-            {
-                sounds = ReadEffect(ReadResource(path));
-                effects.Add(path, sounds);
-            }
-
-            AddSounds(stage, path, sounds);
-        }
-
-        void AddSounds(string stage, string resource, List<SoundReference> sounds)
-        {
-            foreach (var sound in sounds)
-            {
-                if (candidates.Count >= MaxCandidates)
-                    return;
-
-                if (!scdExists.TryGetValue(sound.Path, out var exists))
-                {
-                    exists = data.FileExists(sound.Path);
-                    scdExists.Add(sound.Path, exists);
-                }
-
-                var candidate = new SoundCandidate(stage, resource, sound.Path, sound.Index);
-                if (exists && seen.Add(candidate))
-                    candidates.Add(candidate);
-            }
         }
     }
 
     public int? FindAudioIndex(SoundCandidate candidate)
     {
-        var scd = data.GetFile<ScdFile>(candidate.ScdPath);
+        var scd = data.GetFile<Lumina.Data.Files.ScdFile>(candidate.ScdPath);
         if (scd is null)
-            return null;
+            return candidate.SoundIndex is null or 0 ? 0 : null;
         var soundIndex = candidate.SoundIndex ?? (scd.SoundDataCount == 1 ? 0 : -1);
         if (soundIndex < 0 || soundIndex >= scd.SoundDataCount)
             return null;
@@ -188,7 +203,7 @@ internal sealed class ActionSoundCatalog(IDataManager data)
             // preserves C009 animation playback and attaches the sound across the entire emote.
             foreach (var key in keys)
             {
-                var pap = NormalizePath("chara/human/c0101/animation/a0001/bt_common/" + key + ".pap", ".pap");
+                var pap = TimelineSoundReader.NormalizePath("chara/human/c0101/animation/a0001/bt_common/" + key + ".pap", ".pap");
                 if (pap is not null && data.FileExists(pap))
                     return new PrimaryTimeline(pap, ExistsInGame: true);
             }
@@ -210,7 +225,7 @@ internal sealed class ActionSoundCatalog(IDataManager data)
         PrimaryTimeline? fallback = null;
         foreach (var key in keys)
         {
-            var path = NormalizePath("chara/action/" + key + ".tmb", ".tmb");
+            var path = TimelineSoundReader.NormalizePath("chara/action/" + key + ".tmb", ".tmb");
             if (path is null)
                 continue;
             if (data.FileExists(path))
@@ -219,6 +234,75 @@ internal sealed class ActionSoundCatalog(IDataManager data)
         }
 
         return fallback;
+    }
+
+    private async Task<(TimelineReferences Refs, bool IsModded)> ReadTimelineResourceAsync(
+        string path, Penumbra.PenumbraPublisher? publisher, CancellationToken token)
+    {
+        var isPap = path.EndsWith(".pap", StringComparison.Ordinal);
+        if (publisher is not null)
+        {
+            var resolved = await publisher.ResolvePathAsync(path, token).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(resolved) && Path.IsPathFullyQualified(resolved) &&
+                resolved[1] == ':' && resolved.EndsWith(Path.GetExtension(path), StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(resolved))
+            {
+                try
+                {
+                    await using var stream = File.OpenRead(resolved);
+                    if (isPap)
+                        return (TimelineSoundReader.ReadPapStream(stream, MaxResourceSize), true);
+                    if (stream.Length is > 0 and <= MaxResourceSize)
+                    {
+                        var bytes = new byte[stream.Length];
+                        await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+                        return (TimelineSoundReader.ReadTimelineBytes(bytes), true);
+                    }
+                    return (new TimelineReferences(), true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return (new TimelineReferences(), true);
+                }
+            }
+        }
+
+        var vanilla = ReadResource(path);
+        var refs = isPap
+            ? TimelineSoundReader.ReadPapBytes(vanilla)
+            : TimelineSoundReader.ReadTimelineBytes(vanilla);
+        return (refs, false);
+    }
+
+    private async Task<(List<TimelineSoundRef> Sounds, bool IsModded)> ReadEffectResourceAsync(
+        string path, Penumbra.PenumbraPublisher? publisher, CancellationToken token)
+    {
+        if (publisher is not null)
+        {
+            var resolved = await publisher.ResolvePathAsync(path, token).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(resolved) && Path.IsPathFullyQualified(resolved) &&
+                resolved[1] == ':' && resolved.EndsWith(".avfx", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(resolved))
+            {
+                try
+                {
+                    await using var stream = File.OpenRead(resolved);
+                    if (stream.Length is > 0 and <= MaxResourceSize)
+                    {
+                        var bytes = new byte[stream.Length];
+                        await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+                        return (TimelineSoundReader.ReadAvfxBytes(bytes), true);
+                    }
+                    return ([], true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return ([], true);
+                }
+            }
+        }
+
+        return (TimelineSoundReader.ReadAvfxBytes(ReadResource(path)), false);
     }
 
     private ReadOnlySpan<byte> ReadResource(string path)
@@ -242,24 +326,35 @@ internal sealed class ActionSoundCatalog(IDataManager data)
             var resolved = await publisher.ResolvePathAsync(path, token).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(resolved))
                 continue;
-            byte[] bytes;
+
+            TimelineReferences references;
             if (Path.IsPathFullyQualified(resolved))
             {
-                if (resolved[1] != ':' || !resolved.EndsWith(Path.GetExtension(path), StringComparison.OrdinalIgnoreCase))
+                if (resolved[1] != ':' || !resolved.EndsWith(Path.GetExtension(path), StringComparison.OrdinalIgnoreCase) || !File.Exists(resolved))
                     continue;
                 await using var stream = File.OpenRead(resolved);
-                if (stream.Length is <= 0 or > MaxResourceSize)
-                    continue;
-                bytes = new byte[stream.Length];
-                await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+                if (path.EndsWith(".pap", StringComparison.Ordinal))
+                {
+                    references = TimelineSoundReader.ReadPapStream(stream, MaxResourceSize);
+                }
+                else
+                {
+                    if (stream.Length is <= 0 or > MaxResourceSize)
+                        continue;
+                    var bytes = new byte[stream.Length];
+                    await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+                    references = TimelineSoundReader.ReadTimelineBytes(bytes);
+                }
             }
             else
             {
                 if (data.GetFile(resolved)?.Data is not { Length: > 0 and <= MaxResourceSize } original)
                     continue;
-                bytes = original;
+                references = path.EndsWith(".pap", StringComparison.Ordinal)
+                    ? TimelineSoundReader.ReadPapBytes(original)
+                    : TimelineSoundReader.ReadTimelineBytes(original);
             }
-            var references = path.EndsWith(".pap", StringComparison.Ordinal) ? ReadPapTimelines(bytes) : ReadTimeline(bytes);
+
             foreach (var group in references.Sounds.Where(s => s.Index == sound).GroupBy(s => s.Path).Take(16))
             {
                 var actual = await publisher.ResolvePathAsync(group.Key, token).ConfigureAwait(false);
@@ -272,280 +367,5 @@ internal sealed class ActionSoundCatalog(IDataManager data)
         return null;
     }
 
-    private static TimelineReferences ReadPapTimelines(ReadOnlySpan<byte> bytes)
-    {
-        var result = new TimelineReferences();
-        // PAP header: "pap " (4), version (4), numAnimations (2), modelId (2), modelType (1), variant (1),
-        // infoOffset (4), havokPosition (4), footerPosition (4). Total 26 bytes.
-        if (bytes.Length < 26 || !bytes[..4].SequenceEqual("pap "u8))
-            return result;
-
-        var count = ReadId(bytes, 8);
-        var footer = ReadInt(bytes, 22);
-        if (count is < 1 or > MaxPapAnimations || footer < 26 || footer >= bytes.Length)
-            return result;
-
-        var offset = footer;
-        for (var i = 0; i < count; i++)
-        {
-            if (bytes.Length - offset < 12 || !bytes.Slice(offset, 4).SequenceEqual("TMLB"u8))
-                break;
-
-            var length = ReadInt(bytes, offset + 4);
-            if (length < 12 || length > bytes.Length - offset)
-                break;
-
-            ReadTimelineInto(bytes.Slice(offset, length), result);
-            offset += length;
-
-            if (i + 1 < count)
-            {
-                var remainder = (offset - footer) & 3;
-                if (remainder != 0)
-                    offset += 4 - remainder;
-            }
-        }
-
-        return result;
-    }
-
-    private static TimelineReferences ReadTimeline(ReadOnlySpan<byte> bytes)
-    {
-        var result = new TimelineReferences();
-        ReadTimelineInto(bytes, result);
-        return result;
-    }
-
-    private static void ReadTimelineInto(ReadOnlySpan<byte> bytes, TimelineReferences result)
-    {
-        if (bytes.Length < 12 || !bytes[..4].SequenceEqual("TMLB"u8))
-            return;
-
-        var length = ReadInt(bytes, 4);
-        var count = ReadInt(bytes, 8);
-        if (length < 12 || length > bytes.Length || count is < 1 or > MaxTimelineRecords)
-            return;
-
-        bytes = bytes[..length];
-        var records = new Dictionary<short, TimelineRecord>();
-        var actorList = -1;
-        var offset = 12;
-        for (var i = 0; i < count; i++)
-        {
-            if (bytes.Length - offset < 8)
-                return;
-
-            var tag = bytes.Slice(offset, 4);
-            var size = ReadInt(bytes, offset + 4);
-            if (size < 8 || size > bytes.Length - offset)
-                return;
-
-            if (tag.SequenceEqual("TMAL"u8))
-            {
-                if (size != 0x10 || actorList >= 0)
-                    return;
-                actorList = offset;
-            }
-            else
-            {
-                var kind = GetTimelineKind(tag, size);
-                if (kind != TimelineKind.Other && !records.TryAdd(ReadId(bytes, offset + 8), new(offset, kind)))
-                    return;
-            }
-
-            offset += size;
-        }
-
-        if (actorList < 0)
-            return;
-
-        // TMAL references TMAC IDs, TMAC references TMTR IDs, and TMTR references event IDs.
-        // A TMB can also contain leftover records which the timeline never triggers.
-        var tracks = new HashSet<short>();
-        var events = new HashSet<short>();
-        var actorIds = ReadTimelineIds(bytes, offset, actorList, 8);
-        for (var actorIndex = 0; actorIndex < actorIds.Length; actorIndex += 2)
-        {
-            if (!records.TryGetValue(ReadId(actorIds, actorIndex), out var actor) || actor.Kind != TimelineKind.Actor)
-                continue;
-
-            var trackIds = ReadTimelineIds(bytes, offset, actor.Offset, 20);
-            for (var trackIndex = 0; trackIndex < trackIds.Length; trackIndex += 2)
-            {
-                var trackId = ReadId(trackIds, trackIndex);
-                if (!tracks.Add(trackId) || !records.TryGetValue(trackId, out var track) || track.Kind != TimelineKind.Track)
-                    continue;
-
-                var eventIds = ReadTimelineIds(bytes, offset, track.Offset, 12);
-                for (var eventIndex = 0; eventIndex < eventIds.Length; eventIndex += 2)
-                {
-                    var eventId = ReadId(eventIds, eventIndex);
-                    if (events.Add(eventId) && records.TryGetValue(eventId, out var timelineEvent))
-                        ReadTimelineEvent(bytes, offset, timelineEvent, result);
-                }
-            }
-        }
-    }
-
-    private static TimelineKind GetTimelineKind(ReadOnlySpan<byte> tag, int size)
-    {
-        if (size == 0x1c && tag.SequenceEqual("TMAC"u8))
-            return TimelineKind.Actor;
-        if (size == 0x18 && tag.SequenceEqual("TMTR"u8))
-            return TimelineKind.Track;
-        if (size == 0x20 && tag.SequenceEqual("C063"u8))
-            return TimelineKind.Sound;
-        if ((size == 0x48 && tag.SequenceEqual("C012"u8)) || (size == 0x44 && tag.SequenceEqual("C173"u8)))
-            return TimelineKind.Effect;
-        return TimelineKind.Other;
-    }
-
-    private static void ReadTimelineEvent(ReadOnlySpan<byte> bytes, int recordEnd, TimelineRecord record, TimelineReferences result)
-    {
-        if (record.Kind is not (TimelineKind.Sound or TimelineKind.Effect))
-            return;
-
-        // C063, C012, and C173 store their path offset after the timed header and two Int32 fields.
-        // TmbReader resolves it from the end of the eight-byte record header.
-        var relativeOffset = ReadInt(bytes, record.Offset + 20);
-        var position = (long)record.Offset + 8 + relativeOffset;
-        if (position < recordEnd || position >= bytes.Length)
-            return;
-
-        var path = ReadPath(bytes[(int)position..], record.Kind == TimelineKind.Sound ? ".scd" : ".avfx");
-        if (path == null)
-            return;
-
-        if (record.Kind == TimelineKind.Effect)
-        {
-            result.Effects.Add(path);
-            return;
-        }
-
-        var index = ReadInt(bytes, record.Offset + 24);
-        if (index >= 0)
-            result.Sounds.Add(new(path, index, ReadId(bytes, record.Offset + 10)));
-    }
-
-    private static ReadOnlySpan<byte> ReadTimelineIds(ReadOnlySpan<byte> bytes, int recordEnd, int record, int field)
-    {
-        var position = (long)record + 8 + ReadInt(bytes, record + field);
-        var count = ReadInt(bytes, record + field + 4);
-        if (count is < 1 or > MaxTimelineRecords || position < recordEnd || position + count * 2 > bytes.Length)
-            return [];
-
-        return bytes.Slice((int)position, count * 2);
-    }
-
-    private static List<SoundReference> ReadEffect(ReadOnlySpan<byte> bytes)
-    {
-        // AVFX serializes FourCCs in reverse byte order and pads each payload to four bytes.
-        if (!TryReadChunk(ref bytes, out var tag, out var root) || !tag.SequenceEqual("XFVA"u8))
-            return [];
-
-        var sounds = new List<SoundReference>();
-        while (!root.IsEmpty)
-        {
-            if (!TryReadChunk(ref root, out var childTag, out var child))
-                return [];
-
-            if (childTag.SequenceEqual("timE"u8) && ReadEmitter(child) is { } sound)
-                sounds.Add(sound);
-        }
-
-        return sounds;
-    }
-
-    private static SoundReference? ReadEmitter(ReadOnlySpan<byte> emitter)
-    {
-        string? path = null;
-        int? index = null;
-        var sawPath = false;
-        while (!emitter.IsEmpty)
-        {
-            if (!TryReadChunk(ref emitter, out var tag, out var field))
-                return null;
-
-            if (tag.SequenceEqual("mNdS"u8)) // SdNm
-            {
-                if (sawPath)
-                    return null;
-                sawPath = true;
-                path = ReadPath(field, ".scd");
-            }
-            else if (tag.SequenceEqual("oNdS"u8)) // SdNo
-            {
-                if (index.HasValue || field.Length != 4)
-                    return null;
-                index = ReadInt(field, 0);
-            }
-        }
-
-        return path != null && index is not < 0 ? new(path, index) : null;
-    }
-
-    private static bool TryReadChunk(ref ReadOnlySpan<byte> bytes, out ReadOnlySpan<byte> tag, out ReadOnlySpan<byte> payload)
-    {
-        tag = payload = default;
-        if (bytes.Length < 8)
-            return false;
-
-        var length = ReadInt(bytes, 4);
-        if (length < 0 || length > bytes.Length - 8)
-            return false;
-
-        var paddedLength = (length + 3) & ~3;
-        if (paddedLength > bytes.Length - 8)
-            return false;
-
-        tag = bytes[..4];
-        payload = bytes.Slice(8, length);
-        bytes = bytes[(8 + paddedLength)..];
-        return true;
-    }
-
-    private static string? ReadPath(ReadOnlySpan<byte> bytes, string extension)
-    {
-        var terminator = bytes[..Math.Min(bytes.Length, MaxPathLength + 1)].IndexOf((byte)0);
-        return terminator > 0 ? NormalizePath(Encoding.ASCII.GetString(bytes[..terminator]), extension) : null;
-    }
-
-    private static string? NormalizePath(string path, string extension)
-    {
-        if (path.Length > MaxPathLength || path.IndexOf('/') <= 0 || !path.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
-            return null;
-
-        foreach (var c in path)
-        {
-            if (!char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or '.' or '/'))
-                return null;
-        }
-
-        foreach (var segment in path.AsSpan().Split('/'))
-        {
-            var part = path.AsSpan()[segment];
-            if (part.IsEmpty || part.SequenceEqual(".") || part.SequenceEqual(".."))
-                return null;
-        }
-
-        return path.ToLowerInvariant();
-    }
-
-    private static int ReadInt(ReadOnlySpan<byte> bytes, int offset) => BinaryPrimitives.ReadInt32LittleEndian(bytes[offset..]);
-
-    private static short ReadId(ReadOnlySpan<byte> bytes, int offset) => BinaryPrimitives.ReadInt16LittleEndian(bytes[offset..]);
-
-    private enum TimelineKind { Other, Actor, Track, Sound, Effect }
-
-    private readonly record struct TimelineRecord(int Offset, TimelineKind Kind);
-
     internal sealed record MusicCue(string Path, short? Frame);
-
-    private readonly record struct SoundReference(string Path, int? Index, short? Frame = null);
-
-    private sealed class TimelineReferences
-    {
-        public List<SoundReference> Sounds { get; } = [];
-        public HashSet<string> Effects { get; } = [];
-    }
 }

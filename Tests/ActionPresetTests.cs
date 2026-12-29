@@ -14,13 +14,19 @@ internal static class ActionPresetTests
 
     private sealed class LoopTestAnchor : IAnchoredSession
     {
-        public readonly ConcurrentQueue<(string Track, bool Loop)> Prepared = new();
-        public readonly ConcurrentQueue<(string Track, bool Loop, object? Payload, Func<bool> CanAdvance, Func<bool> CanWait, TaskCompletionSource<AnchoredOutcome> Done)> Plays = new();
+        public volatile bool CanPrepareFlag = true;
+        public volatile int PendingPreset = 1;
+        public volatile int AppliedPreset = 1;
+        public readonly ConcurrentQueue<(string Track, bool Loop, int Preset)> Prepared = new();
+        public readonly ConcurrentQueue<(string Track, bool Loop, int Preset, object? Payload, Func<bool> CanAdvance, Func<bool> CanWait, TaskCompletionSource<AnchoredOutcome> Done)> Plays = new();
+
+        public bool CanPrepare => CanPrepareFlag;
 
         public Task<object> PrepareAsync(Track track, bool loop, CancellationToken token)
         {
-            Prepared.Enqueue((track.Id, loop));
-            return Task.FromResult<object>((track.Id, loop));
+            var preset = PendingPreset;
+            Prepared.Enqueue((track.Id, loop, preset));
+            return Task.FromResult<object>((track.Id, loop, preset));
         }
 
         public Task<AnchoredOutcome> PlayAsync(Track track, bool loop, object? prepared, Action<string> status, Action started, CancellationToken token) =>
@@ -29,8 +35,11 @@ internal static class ActionPresetTests
         public async Task<AnchoredOutcome> PlayAsync(Track track, bool loop, object? prepared, Action<string> status,
             Action started, Func<bool> canAdvance, Func<bool> canWaitForNext, CancellationToken token)
         {
+            var preset = PendingPreset;
             var done = new TaskCompletionSource<AnchoredOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
-            Plays.Enqueue((track.Id, loop, prepared, canAdvance, canWaitForNext, done));
+            AppliedPreset = preset;
+            CanPrepareFlag = true;
+            Plays.Enqueue((track.Id, loop, preset, prepared, canAdvance, canWaitForNext, done));
             started();
             return await done.Task.WaitAsync(token);
         }
@@ -50,7 +59,8 @@ internal static class ActionPresetTests
         CheckSelfManagedModFilterAndDiff();
         CheckLoopingMonitorAdvanceAndLastTrackWait();
         await CheckDecoupledScdLoopInQueueAsync();
-        Console.WriteLine("PASS: action presets, migration, Penumbra temp diff, looping SCD advance and last-track loop");
+        await CheckPendingPresetRefreshOnTrackSwitchAsync();
+        Console.WriteLine("PASS: action presets, migration, Penumbra temp diff, looping SCD advance, pending preset switch and last-track loop");
     }
 
     private static void CheckPresetStoreAndMigration()
@@ -87,6 +97,9 @@ internal static class ActionPresetTests
         copy2.ModAssociations[0].Settings["Style"] = ["Acoustic"];
         Check(!ActionPresetStore.SameContent(copy, copy2), "SameContent detects changed option value");
         Check(copy.ModAssociations[0].OptionSummary("default") == "Style: Electric", "OptionSummary formats group/option");
+        Check(ActionPresetStore.SameAssociations(null, []), "SameAssociations treats null and empty as equal");
+        Check(ActionPresetStore.SameAssociations(copy.ModAssociations, copy.Clone().ModAssociations), "SameAssociations matches cloned mod lists");
+        Check(!ActionPresetStore.SameAssociations(copy.ModAssociations, copy2.ModAssociations), "SameAssociations detects option edits");
     }
 
     private static void CheckSelfManagedModFilterAndDiff()
@@ -176,7 +189,7 @@ internal static class ActionPresetTests
         await Until(() => anchor.Plays.Count == 1 && anchor.Prepared.Count == 1);
         var playA = anchor.Plays.Last();
         Check(playA.Track == "A" && playA.Loop, "Sequential defaults to Loop=true SCD");
-        Check(anchor.Prepared.Last() == ("B", true), "next track B is pre-encoded with Loop=true");
+        Check(anchor.Prepared.Last() == ("B", true, 1), "next track B is pre-encoded with Loop=true");
         Check(playA.CanAdvance() && playA.CanWait(), "Sequential with B queued allows advance");
 
         // Switching across Sequential / Shuffle / RepeatAll / RepeatOne does not turn off ScdLoop or restart active looping track.
@@ -222,5 +235,55 @@ internal static class ActionPresetTests
         queue.RefreshAnchoredOptions();
         await Until(() => anchor.Plays.Count == 7 && anchor.Prepared.Count > preparedBefore);
         Check(anchor.Plays.Last() is { Track: "C", Loop: false }, "RefreshAnchoredOptions reapplies current anchored track and re-prepares next");
+    }
+
+    private static async Task CheckPendingPresetRefreshOnTrackSwitchAsync()
+    {
+        var anchor = new LoopTestAnchor();
+        using var queue = new PlaybackQueue((_, _) => throw new InvalidOperationException());
+        queue.EnableAnchored(anchor);
+        queue.Enqueue(Song("A"));
+        queue.Enqueue(Song("B"));
+        queue.Enqueue(Song("C"));
+        queue.Next();
+
+        await Until(() => anchor.Plays.Count == 1 && anchor.Prepared.Count == 1);
+        var playA = anchor.Plays.Last();
+        Check(playA is { Track: "A", Preset: 1 }, "initial track A plays under preset 1");
+        Check(anchor.Prepared.Last() == ("B", true, 1), "next track B is prepared under preset 1");
+
+        // 1. Editing preset without changing mod associations refreshes next-track preparation without interrupting A.
+        anchor.PendingPreset = 2;
+        anchor.CanPrepareFlag = true;
+        queue.RefreshAnchoredPreparation();
+        await Until(() => anchor.Prepared.Count == 2);
+        Check(anchor.Plays.Count == 1, "RefreshAnchoredPreparation does not interrupt currently playing track A");
+        Check(anchor.Prepared.Last() == ("B", true, 2), "next track B is re-prepared under updated preset 2");
+
+        // Advancing to B applies preset 2 and passes the re-prepared payload.
+        playA.Done.SetResult(Completed);
+        await Until(() => anchor.Plays.Count == 2 && anchor.Prepared.Count == 3);
+        var playB = anchor.Plays.Last();
+        Check(playB is { Track: "B", Preset: 2 } && Equals(playB.Payload, ("B", true, 2)),
+            "switching to B applies preset 2 using the fresh preparation");
+        Check(anchor.Prepared.Last() == ("C", true, 2), "track C is prepared under preset 2");
+
+        // 2. Switching to a preset with different Penumbra mod associations sets CanPrepare=false:
+        //    stale preparation is cancelled and not re-run until the track switch applies the new mods.
+        anchor.PendingPreset = 3;
+        anchor.CanPrepareFlag = false;
+        var preparedCountBefore = anchor.Prepared.Count;
+        queue.RefreshAnchoredPreparation();
+        queue.Enqueue(Song("D"));
+        await Task.Delay(40);
+        Check(anchor.Plays.Count == 2, "changing linked mods does not interrupt currently playing track B");
+        Check(anchor.Prepared.Count == preparedCountBefore, "CanPrepare=false suppresses premature pre-encoding under old mod state");
+
+        // Manual Next applies preset 3 with null prepared payload, restores CanPrepare=true, and prepares D under preset 3.
+        queue.Next();
+        await Until(() => anchor.Plays.Count == 3 && anchor.Prepared.Count == preparedCountBefore + 1);
+        var playC = anchor.Plays.Last();
+        Check(playC is { Track: "C", Preset: 3, Payload: null }, "manual switch to C applies preset 3 without stale preparation");
+        Check(anchor.Prepared.Last() == ("D", true, 3), "after preset 3 is applied on C, D is prepared under preset 3");
     }
 }

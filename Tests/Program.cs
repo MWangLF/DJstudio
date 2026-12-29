@@ -605,7 +605,83 @@ static void CheckModBrowse(string directory)
 
     File.WriteAllText(manifest, """{ "FileVersion": 4, "DefaultData": { "Files": {} } }""");
     Require(PenumbraPathReader.Read(root, mod.Name, CancellationToken.None).Count == 0, "empty mod browser");
-    Console.WriteLine("PASS: read-only Penumbra path browser (groups, duplicates, path keys, traversal rejection)");
+
+    // Verify audio-free action mod discovery: zero .scd entries in meta.json, SCD referenced inside .pap / .tmb / .avfx.
+    var stageDir = Directory.CreateDirectory(Path.Combine(root, "AudioFree Stage"));
+    var papPath = Path.Combine(stageDir.FullName, "paps", "loop.pap");
+    Directory.CreateDirectory(Path.GetDirectoryName(papPath)!);
+    var stageTmb = TmbBuilder.CreateSoundTmb("sound/djstudio_stage.scd", soundIndex: 0);
+    var fakePap = new byte[26 + 40 + 64 + stageTmb.Length];
+    "pap "u8.CopyTo(fakePap.AsSpan(0, 4));
+    BinaryPrimitives.WriteInt16LittleEndian(fakePap.AsSpan(8), 1);         // animCount = 1
+    BinaryPrimitives.WriteInt32LittleEndian(fakePap.AsSpan(14), 26);       // infoOffset
+    BinaryPrimitives.WriteInt32LittleEndian(fakePap.AsSpan(18), 66);       // havokOffset
+    BinaryPrimitives.WriteInt32LittleEndian(fakePap.AsSpan(22), 130);      // footerOffset
+    stageTmb.CopyTo(fakePap.AsSpan(130));
+    File.WriteAllBytes(papPath, fakePap);
+
+    var tmbPath = Path.Combine(stageDir.FullName, "paps", "extra.tmb");
+    File.WriteAllBytes(tmbPath, TmbBuilder.CreateSoundTmb("sound/custom_action.scd", soundIndex: 0));
+
+    // Build minimal AVFX with two emitters: one vanilla sound/vfx/* (ignored) and one custom mod sound (discovered).
+    static byte[] AvfxChunk(string revTag, byte[] payload)
+    {
+        var pad = (4 - (payload.Length & 3)) & 3;
+        var buf = new byte[8 + payload.Length + pad];
+        System.Text.Encoding.ASCII.GetBytes(revTag).CopyTo(buf, 0);
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(4), payload.Length);
+        payload.CopyTo(buf, 8);
+        return buf;
+    }
+    static byte[] EmitScd(string path)
+    {
+        var sdNm = AvfxChunk("mNdS", System.Text.Encoding.ASCII.GetBytes(path + "\0"));
+        var sdNo = AvfxChunk("oNdS", new byte[4]);
+        var combined = new byte[sdNm.Length + sdNo.Length];
+        sdNm.CopyTo(combined, 0);
+        sdNo.CopyTo(combined, sdNm.Length);
+        return AvfxChunk("timE", combined);
+    }
+    var e1 = EmitScd("sound/vfx/se_vfx_common.scd");
+    var e2 = EmitScd("sound/custom_avfx_music.scd");
+    var avfxBody = new byte[e1.Length + e2.Length];
+    e1.CopyTo(avfxBody, 0);
+    e2.CopyTo(avfxBody, e1.Length);
+    var avfxPath = Path.Combine(stageDir.FullName, "vfx", "stage.avfx");
+    Directory.CreateDirectory(Path.GetDirectoryName(avfxPath)!);
+    File.WriteAllBytes(avfxPath, AvfxChunk("XFVA", avfxBody));
+
+    File.WriteAllText(Path.Combine(stageDir.FullName, "meta.json"), """
+        {
+          "FileVersion": 4,
+          "Name": "AudioFree Stage",
+          "Groups": [
+            {
+              "Type": "Single",
+              "Name": "Actions",
+              "Options": [
+                {
+                  "Name": "BPM",
+                  "Files": {
+                    "chara/human/c0101/animation/a0001/bt_common/emote/dance_male_loop.pap": "paps\\loop.pap",
+                    "chara/human/c0801/animation/a0001/bt_common/emote/dance_male_loop.pap": "paps\\loop.pap",
+                    "chara/action/emote/extra.tmb": "paps\\extra.tmb",
+                    "vfx/stage.avfx": "vfx\\stage.avfx",
+                    "chara/human/c0401/animation/a0001/bt_common/emote/missing.pap": "paps\\missing.pap"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+        """);
+    var stagePaths = PenumbraPathReader.Read(root, stageDir.Name, CancellationToken.None);
+    Require(stagePaths.Select(p => p.GamePath).Order().SequenceEqual(
+            ["sound/custom_action.scd", "sound/custom_avfx_music.scd", "sound/djstudio_stage.scd"]),
+        "audio-free mod browser discovers SCD refs inside .pap/.tmb/.avfx while skipping vanilla sound/vfx/* and missing files");
+    Require(stagePaths.Single(p => p.GamePath == "sound/djstudio_stage.scd").Location.Contains("BPM"),
+        "referenced SCD path preserves option label");
+    Console.WriteLine("PASS: read-only Penumbra path browser (groups, duplicates, path keys, audio-free PAP/TMB/AVFX refs, traversal rejection)");
 }
 
 static async Task WaitFor(Func<bool> condition)

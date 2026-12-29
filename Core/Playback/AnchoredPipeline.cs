@@ -6,6 +6,7 @@ public enum AnchoredOutcome { Completed, Interrupted }
 
 public interface IAnchoredSession
 {
+    bool CanPrepare => true;
     Task<object> PrepareAsync(Track track, bool loop, CancellationToken token);
     Task<AnchoredOutcome> PlayAsync(Track track, bool loop, object? prepared, Action<string> status,
         Action started, CancellationToken token);

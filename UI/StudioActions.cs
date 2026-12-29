@@ -189,7 +189,10 @@ internal sealed partial class StudioWindow
 
         // Modals & pickers.
         if (!morphRendering)
+        {
             DrawActionPopups();
+            SyncPendingAnchoredBinding();
+        }
     }
 
     private void DrawCollectionHeaderPill(bool validCollection, bool assigned)
@@ -235,11 +238,11 @@ internal sealed partial class StudioWindow
             RefreshCollection();
     }
 
-    private void DrawPresetBar()
+    private string[] BuildPresetComboLabels(out int idx)
     {
         var active = GetActivePreset();
         var dirty = IsActivePresetDirty();
-        var idx = config.ActionPresets.FindIndex(p => p.Id == active.Id);
+        idx = config.ActionPresets.FindIndex(p => p.Id == active.Id);
         if (idx < 0) idx = 0;
 
         var labels = new string[config.ActionPresets.Count];
@@ -251,6 +254,14 @@ internal sealed partial class StudioWindow
             var suffix = (isCur && dirty ? " *" : "") + (modCount > 0 ? $"  [{modCount}]" : "");
             labels[i] = $"{ImGuiLabel(p.Name)}{suffix}";
         }
+        return labels;
+    }
+
+    private void DrawPresetBar()
+    {
+        var active = GetActivePreset();
+        var dirty = IsActivePresetDirty();
+        var labels = BuildPresetComboLabels(out var idx);
 
         var btnSize = ImGui.GetFrameHeight() / G;
         var spacing = ImGui.GetStyle().ItemSpacing.X;
@@ -732,8 +743,11 @@ internal sealed partial class StudioWindow
         customTimelinePath = "";
         var id = (uint)actionId;
         var isEmote = emote;
-        discovery = Task.Run<IReadOnlyList<SoundCandidate>>(() => actions.Find(id, isEmote)
-            .Select(candidate => candidate with { AudioIndex = actions.FindAudioIndex(candidate) }).ToArray(), lifetime);
+        discovery = Task.Run<IReadOnlyList<SoundCandidate>>(async () =>
+        {
+            var found = await actions.FindAsync(id, isEmote, penumbra, lifetime).ConfigureAwait(false);
+            return found.Select(candidate => candidate with { AudioIndex = actions.FindAudioIndex(candidate) }).ToArray();
+        }, lifetime);
         actionStatus = L("action.reading_client");
     }
 
@@ -862,8 +876,95 @@ internal sealed partial class StudioWindow
             async token =>
             {
                 await modLinker.ClearAllTemporaryAsync(token).ConfigureAwait(false);
-                await penumbra.DisableAsync(binding.CollectionId, token).ConfigureAwait(false);
+                await penumbra.DisableAsync(session.ActiveCollectionId, token).ConfigureAwait(false);
             });
+    }
+
+    private Guid ResolveAnchoredCollectionForSync()
+    {
+        if (collection is { } choice && choice.Id != Guid.Empty && choice.Id == config.CollectionId)
+            return choice.Id;
+        if (collection == null && activeAnchored != null && config.CollectionId == activeAnchored.CollectionId && config.CollectionId != Guid.Empty)
+            return config.CollectionId;
+        return Guid.Empty;
+    }
+
+    private bool EditorMatchesBinding(AnchoredBinding current, Guid colId)
+    {
+        if (actionId != current.ActionId ||
+            emote != current.IsEmote ||
+            audioIndex != current.AudioIndex ||
+            colId != current.CollectionId)
+            return false;
+        if (!string.Equals(NormalizedScdPath(), current.ScdPath, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!string.Equals(NormalizedTimelinePath(), current.TimelinePath ?? "", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return ActionPresetStore.SameAssociations(draftMods, current.ModAssociations);
+    }
+
+    private void SyncPendingAnchoredBinding()
+    {
+        if (activeAnchoredSession is not { } session) return;
+        var colId = ResolveAnchoredCollectionForSync();
+        if (colId == Guid.Empty || !HasTemplate()) return;
+        var currentPending = session.PendingBinding;
+        if (EditorMatchesBinding(currentPending, colId)) return;
+
+        string validatedScd;
+        try
+        {
+            validatedScd = PenumbraModFiles.ValidateGamePath(NormalizedScdPath());
+        }
+        catch (ArgumentException)
+        {
+            return;
+        }
+
+        string? validatedTimeline = null;
+        var trimmedTimeline = NormalizedTimelinePath();
+        if (trimmedTimeline.Length > 0)
+        {
+            try
+            {
+                validatedTimeline = PenumbraModFiles.ValidateTimelinePath(trimmedTimeline);
+            }
+            catch (ArgumentException)
+            {
+                return;
+            }
+        }
+
+        var effectiveLoop = playback.Snapshot().Order == PlayOrder.RepeatOne || scdLoop;
+        var next = new AnchoredBinding(
+            actionId,
+            emote,
+            validatedScd,
+            audioIndex,
+            colId,
+            validatedTimeline,
+            ActionName(),
+            CurrentSoundOptions(effectiveLoop),
+            ActionPresetStore.NormalizeAssociations(draftMods));
+
+        if (next.SameTargetAndMods(currentPending)) return;
+        session.UpdatePendingBinding(next);
+        playback.RefreshAnchoredPreparation();
+    }
+
+    private void SyncAppliedAnchoredBinding()
+    {
+        if (activeAnchoredSession is not { AppliedBinding: var applied } || ReferenceEquals(activeAnchored, applied))
+            return;
+        activeAnchored = applied;
+        if (config.ScdPath != applied.ScdPath ||
+            config.CustomTimelinePath != (applied.TimelinePath ?? "") ||
+            config.AudioIndex != applied.AudioIndex ||
+            config.ActionId != applied.ActionId ||
+            config.Emote != applied.IsEmote)
+        {
+            SaveBindingToConfig(applied);
+        }
     }
 
     private void DeactivateAnchoredMode(LocalizedText message, bool clearLinkedMods = true)

@@ -268,7 +268,7 @@ internal sealed partial class StudioWindow
         if (IconButton("close_main", FontAwesomeIcon.Times, T("queue.close_tip")) && !morphRendering) IsOpen = false;
         ImGui.Separator();
         var hasDownload = download != null || !downloadStatus.IsEmpty;
-        var h = Math.Max(85 * G, ImGui.GetContentRegionAvail().Y - (hasDownload ? 222 : 162) * G);
+        var h = Math.Max(85 * G, ImGui.GetContentRegionAvail().Y - (hasDownload ? 218 : 158) * G);
         var rowHeight = MathF.Floor(51 * G);
         var spacing = ImGui.GetStyle().ItemSpacing.Y;
         var stride = rowHeight + spacing;
@@ -347,20 +347,242 @@ internal sealed partial class StudioWindow
         ImGui.EndChild();
         if (hasDownload) DrawDownloadStatus();
         ImGui.Separator();
-        var row = ImGui.GetCursorScreenPos();
-        if (ImGui.InvisibleButton("##open_lyrics_page", new Vector2(width, 28 * G)) && !morphRendering) currentPage = Page.Lyrics;
-        var lyricsHovered = !morphRendering && ImGui.IsItemHovered();
-        Icon(FontAwesomeIcon.CommentDots, row + new Vector2(10, 14) * G, Muted);
-        MarqueeLabel(ImGui.GetID("##queue_lyrics_mq"), row + new Vector2(30, 14) * G, width - 52 * G, T("nav.lyrics"), lyricsHovered ? Highlight : Ink, lyricsHovered, dragDt);
-        Icon(FontAwesomeIcon.ChevronRight, row + new Vector2(width - 10 * G, 14 * G), Muted);
-        ImGui.PushTextWrapPos(0);
-        ImGui.TextColored(Highlight, config.HonorificEnabled ? titles.Preview ?? T("queue.lyrics_waiting") : T("queue.lyrics_disabled"));
-        ImGui.TextDisabled(titles.Connection);
-        if (titles.Superseded && ImGui.SmallButton($"{T("queue.resume_title_sync")}##resume_sync_q")) titles.ResumeSync();
-        if (state.Error is { Length: > 0 } error) ImGui.TextColored(Warning, error);
-        else if (state.Status is { Length: > 0 } status) ImGui.TextDisabled(status);
-        else if (!queueStatus.IsEmpty) ImGui.TextDisabled(queueStatus.Resolve());
-        ImGui.PopTextWrapPos();
+        DrawQueueQuickPanel(width);
+    }
+
+    private void DrawQueueQuickPanel(float width)
+    {
+        var tab = config.QueueQuickTab == 1 ? 1 : 0;
+        var headerH = 24 * G;
+        var openW = 22 * G;
+        var headerGap = 4 * G;
+        var tabsW = MathF.Max(80 * G, width - openW - headerGap);
+        var tabW = tabsW * 0.5f;
+        var origin = ImGui.GetCursorScreenPos();
+        var dl = ImGui.GetWindowDrawList();
+
+        // Segmented switcher container: Actions | Lyrics
+        var segMax = origin + new Vector2(tabsW, headerH);
+        dl.AddRectFilled(origin, segMax, ImGui.GetColorU32(Card), 5 * G);
+        dl.AddRect(origin, segMax, ImGui.GetColorU32(Edge), 5 * G);
+
+        for (var i = 0; i < 2; i++)
+        {
+            var isAct = i == 0;
+            var active = tab == i;
+            var pos = origin + new Vector2(i * tabW + 2 * G, 2 * G);
+            var size = new Vector2(MathF.Max(1f, tabW - 4 * G), headerH - 4 * G);
+            ImGui.SetCursorScreenPos(pos);
+            if (ImGui.InvisibleButton($"##q_tab_{i}", size) && !morphRendering && !active)
+            {
+                config.QueueQuickTab = i;
+                Save();
+            }
+            var hovered = !morphRendering && ImGui.IsItemHovered();
+            if (active || hovered)
+            {
+                var fill = active ? (hovered ? AccentHover : Accent) : Hover;
+                dl.AddRectFilled(pos, pos + size, ImGui.GetColorU32(fill), 4 * G);
+            }
+            var color = active || hovered ? Ink : Muted;
+            var icon = isAct ? FontAwesomeIcon.Running : FontAwesomeIcon.CommentDots;
+            var text = T(isAct ? "nav.actions" : "nav.lyrics");
+            Icon(icon, pos + new Vector2(11 * G, size.Y * 0.5f), color);
+            MarqueeLabel(ImGui.GetID($"##q_tab_mq_{i}"), pos + new Vector2(21 * G, size.Y * 0.5f),
+                MathF.Max(0f, size.X - 24 * G), text, color, hovered, dragDt);
+            Hint(text);
+        }
+
+        // Jump-to-page chevron button on the right
+        var openPos = origin + new Vector2(tabsW + headerGap, 0);
+        var openSize = new Vector2(openW, headerH);
+        ImGui.SetCursorScreenPos(openPos);
+        if (ImGui.InvisibleButton("##q_open_tab_page", openSize) && !morphRendering)
+            currentPage = tab == 0 ? Page.Actions : Page.Lyrics;
+        var openHovered = !morphRendering && ImGui.IsItemHovered();
+        if (openHovered)
+            dl.AddRectFilled(openPos, openPos + openSize, ImGui.GetColorU32(Hover), 4 * G);
+        Icon(FontAwesomeIcon.ChevronRight, openPos + openSize * 0.5f, openHovered ? Highlight : Muted);
+        Hint(T(tab == 0 ? "nav.actions" : "nav.lyrics"));
+
+        ImGui.SetCursorScreenPos(origin + new Vector2(0, headerH + 5 * G));
+
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(6, 3.5f) * G);
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(5, 4) * G);
+        try
+        {
+            if (tab == 0) DrawQuickActionsTab(width);
+            else DrawQuickLyricsTab(width);
+        }
+        finally
+        {
+            ImGui.PopStyleVar(2);
+        }
+    }
+
+    private void DrawQuickActionsTab(float width)
+    {
+        var spacing = ImGui.GetStyle().ItemSpacing.X;
+        var presetLbl = T("preset.label");
+        var audioLbl = T("quick.audio_type");
+        var labelW = MathF.Min(width * 0.34f, MathF.Max(ImGui.CalcTextSize(presetLbl).X, ImGui.CalcTextSize(audioLbl).X) + 4 * G);
+        var comboW = MathF.Max(60 * G, width - labelW - spacing);
+        var labels = BuildPresetComboLabels(out var idx);
+
+        // Row 1: Action preset switcher
+        var rowPos = ImGui.GetCursorScreenPos();
+        var fh = ImGui.GetFrameHeight();
+        Label(rowPos + new Vector2(0, fh * 0.5f), labelW, presetLbl, Muted);
+        ImGui.Dummy(new Vector2(labelW, fh));
+        ImGui.SameLine(0, spacing);
+        if (Combo("##q_action_preset", ref idx, labels, comboW, highlight: activeAnchored != null) && !morphRendering)
+        {
+            LoadPresetIntoEditor(config.ActionPresets[idx], notify: true);
+            SyncPendingAnchoredBinding();
+        }
+        Hint(T("preset.select_hint"));
+
+        // Row 2: Global SCD audio type
+        rowPos = ImGui.GetCursorScreenPos();
+        Label(rowPos + new Vector2(0, fh * 0.5f), labelW, audioLbl, Muted);
+        ImGui.Dummy(new Vector2(labelW, fh));
+        ImGui.SameLine(0, spacing);
+        if (Combo("##q_audio_type", ref scdAudioType, AudioTypeLabels(), comboW) && !morphRendering)
+        {
+            config.ScdAudioType = scdAudioType;
+            Save();
+            ApplyGlobalSoundOptionsChanged();
+        }
+        Hint(T("action.audio_type"));
+
+        // Row 3: Bound action summary + quick Apply
+        var validCollection = collection is { } choice && choice.Id != Guid.Empty;
+        var assigned = validCollection && collection?.Id == config.CollectionId;
+        var effectiveTrack = actionTrack ?? state.Current ?? selected;
+        var ready = assigned && effectiveTrack != null && HasTemplate() && publication == null && discovery == null && inspection == null;
+        var applyLbl = T("quick.apply");
+        var applyW = ImGui.CalcTextSize(applyLbl).X + ImGui.GetStyle().FramePadding.X * 2;
+        var infoW = MathF.Max(40 * G, width - applyW - spacing);
+        var actionText = ActionName();
+        var infoPos = ImGui.GetCursorScreenPos();
+        ImGui.InvisibleButton("##q_action_info_hit", new Vector2(infoW, fh));
+        var infoHover = !morphRendering && ImGui.IsItemHovered();
+        MarqueeLabel(ImGui.GetID("##q_action_info_mq"), infoPos + new Vector2(0, fh * 0.5f), infoW,
+            actionText, activeAnchored != null ? Highlight : (actionId > 0 ? Ink : Muted), infoHover, dragDt);
+        var scdTip = scdPath.Trim();
+        Hint(scdTip.Length > 0 ? $"{actionText}\n{scdTip}" : actionText);
+        ImGui.SameLine(0, spacing);
+        ImGui.BeginDisabled(!ready);
+        if (Primary($"{applyLbl}##q_apply_action", applyW) && !morphRendering && effectiveTrack != null)
+            EnableAnchoredAndTakeOver(effectiveTrack);
+        ImGui.EndDisabled();
+        Hint(T(actionId > 0 ? "action.apply_desc_trigger" : "action.apply_desc_manual"));
+
+        // Row 4: Single-line status
+        var statusText = state.Error is { Length: > 0 } err ? err
+            : state.Status is { Length: > 0 } st ? st
+            : !actionStatus.IsEmpty ? actionStatus.Resolve()
+            : !queueStatus.IsEmpty ? queueStatus.Resolve()
+            : "";
+        if (statusText.Length > 0)
+        {
+            var statusCol = state.Error is { Length: > 0 } ? Warning : Muted;
+            var lh = ImGui.GetTextLineHeight();
+            var sPos = ImGui.GetCursorScreenPos();
+            Label(sPos + new Vector2(0, lh * 0.5f), width, statusText, statusCol);
+            ImGui.Dummy(new Vector2(width, lh));
+            Hint(statusText);
+        }
+    }
+
+    private void DrawQuickLyricsTab(float width)
+    {
+        var spacing = ImGui.GetStyle().ItemSpacing.X;
+        var fh = ImGui.GetFrameHeight();
+
+        // Row 1: Compact side-by-side checkboxes (Honorific + Local preview)
+        var enabled = config.HonorificEnabled;
+        if (ImGui.Checkbox($"{T("quick.honorific_on")}##q_enable_hon", ref enabled) && !morphRendering)
+        {
+            config.HonorificEnabled = enabled;
+            Save();
+        }
+        Hint(T("lyrics.enable_honorific"));
+        ImGui.SameLine(0, MathF.Max(spacing, 6 * G));
+        var preview = config.IncludeLocalPreview;
+        if (ImGui.Checkbox($"{T("quick.local_preview")}##q_include_prev", ref preview) && !morphRendering)
+        {
+            config.IncludeLocalPreview = preview;
+            Save();
+        }
+        Hint(T("lyrics.include_preview"));
+
+        // Row 2: Display content combo
+        var modeLbl = T("quick.display_mode");
+        var advLbl = T("quick.advance_ms");
+        var labelW = MathF.Min(width * 0.34f, MathF.Max(ImGui.CalcTextSize(modeLbl).X, ImGui.CalcTextSize(advLbl).X) + 4 * G);
+        var ctrlW = MathF.Max(60 * G, width - labelW - spacing);
+        var mode = (int)config.TitleMode;
+        var rowPos = ImGui.GetCursorScreenPos();
+        Label(rowPos + new Vector2(0, fh * 0.5f), labelW, modeLbl, Muted);
+        ImGui.Dummy(new Vector2(labelW, fh));
+        Hint(T("lyrics.display_mode"));
+        ImGui.SameLine(0, spacing);
+        if (Combo("##q_title_mode", ref mode, TitleModes(), ctrlW) && !morphRendering)
+        {
+            config.TitleMode = (Core.Lyrics.CaptionMode)mode;
+            Save();
+        }
+        Hint(T("lyrics.display_mode"));
+
+        // Row 3: Lyric advance ms
+        var disableAdv = config.TitleMode == Core.Lyrics.CaptionMode.Song;
+        ImGui.BeginDisabled(disableAdv);
+        rowPos = ImGui.GetCursorScreenPos();
+        Label(rowPos + new Vector2(0, fh * 0.5f), labelW, advLbl, Muted);
+        ImGui.Dummy(new Vector2(labelW, fh));
+        Hint($"{T("lyrics.advance_ms")}\n{T("lyrics.advance_hint")}");
+        ImGui.SameLine(0, spacing);
+        var advance = config.LyricAdvanceMs;
+        ImGui.SetNextItemWidth(ctrlW);
+        if (ImGui.InputInt("##q_lyric_advance", ref advance, 100, 1000) && !morphRendering)
+        {
+            config.LyricAdvanceMs = Math.Clamp(advance, -30000, 30000);
+            Save();
+        }
+        Hint($"{T("lyrics.advance_ms")}\n{T("lyrics.advance_hint")}");
+        ImGui.EndDisabled();
+
+        // Row 4: Single-line preview / Honorific connection / error status
+        var lh = ImGui.GetTextLineHeight();
+        var sPos = ImGui.GetCursorScreenPos();
+        if (state.Error is { Length: > 0 } err)
+        {
+            Label(sPos + new Vector2(0, lh * 0.5f), width, err, Warning);
+            ImGui.Dummy(new Vector2(width, lh));
+            Hint(err);
+        }
+        else if (titles.Superseded)
+        {
+            var resumeLbl = T("queue.resume_title_sync");
+            var btnW = ImGui.CalcTextSize(resumeLbl).X + ImGui.GetStyle().FramePadding.X * 2;
+            var textW = MathF.Max(30 * G, width - btnW - spacing);
+            Label(sPos + new Vector2(0, fh * 0.5f), textW, titles.Connection, Warning);
+            ImGui.Dummy(new Vector2(textW, fh));
+            Hint(titles.Connection);
+            ImGui.SameLine(0, spacing);
+            if (ImGui.SmallButton($"{resumeLbl}##resume_sync_q") && !morphRendering)
+                titles.ResumeSync();
+        }
+        else
+        {
+            var hasLivePreview = config.HonorificEnabled && titles.Preview != null;
+            var lineText = hasLivePreview ? titles.Preview! : titles.Connection;
+            Label(sPos + new Vector2(0, lh * 0.5f), width, lineText, hasLivePreview ? Highlight : Muted);
+            ImGui.Dummy(new Vector2(width, lh));
+            var previewTip = config.HonorificEnabled ? titles.Preview ?? T("queue.lyrics_waiting") : T("queue.lyrics_disabled");
+            Hint($"{previewTip}\n{titles.Connection}");
+        }
     }
 
     private static (string Title, string Artist) SongInfo(Track track)

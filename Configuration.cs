@@ -25,6 +25,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool ScdLoop { get; set; } = true;
     public List<Core.Mods.ActionPreset> ActionPresets { get; set; } = [];
     public Guid ActiveActionPresetId { get; set; }
+    public int QueueQuickTab { get; set; }
     public Core.Playback.PlayOrder? PlaybackOrder { get; set; }
     public bool PulsarBeefweb { get; set; }
     public int BeefwebPort { get; set; } = 8880;
