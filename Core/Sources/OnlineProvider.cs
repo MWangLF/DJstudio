@@ -127,13 +127,21 @@ public sealed partial class OnlineProvider(OnlineSource settings, MusicHttp http
         var fallback = builtInGd && song.Platform == "netease" && link != null;
         if (link == null && source.PictureUrl is { } template)
         {
-            if (string.IsNullOrWhiteSpace(song.PicId)) return null;
-            var uri = Build(template, song.Platform, song.Bitrate, track: track);
-            var response = await RequestApiAsync(uri, song.Platform, token).ConfigureAwait(false);
-            fallback = response == null;
-            link = response == null
-                ? await NeteaseCoverAsync(track, token).ConfigureAwait(false)
-                : Result(response, "url");
+            if (string.IsNullOrWhiteSpace(song.PicId))
+            {
+                if (!builtInGd || song.Platform != "netease" || !NeteaseFallbackActive) return null;
+                fallback = true;
+                link = await NeteaseCoverAsync(track, token).ConfigureAwait(false);
+            }
+            else
+            {
+                var uri = Build(template, song.Platform, song.Bitrate, track: track);
+                var response = await RequestApiAsync(uri, song.Platform, token).ConfigureAwait(false);
+                fallback = response == null;
+                link = response == null
+                    ? await NeteaseCoverAsync(track, token).ConfigureAwait(false)
+                    : Result(response, "url");
+            }
         }
         token.ThrowIfCancellationRequested();
         if (link is not { Length: > 0 and <= 8192 } || !Uri.TryCreate(fallback ? SecureMediaUrl(link) : link, UriKind.Absolute, out var cover)) return null;

@@ -435,6 +435,23 @@ public sealed class PlaybackQueue(Func<Track, CancellationToken, Task<IPlaybackS
         }
     }
 
+    public void SetPaused(bool paused, long? expectedRun = null)
+    {
+        lock (sync)
+        {
+            if (disposed || current == null || expectedRun.HasValue && current.Id != expectedRun) return;
+            if (current.Interrupted || current.Session is not { } session || current.Paused == paused) return;
+            try
+            {
+                session.SetPaused(paused);
+                intentVersion++;
+                current.Paused = paused;
+                current.Epoch++;
+            }
+            catch (Exception ex) { error = $"{current.Item.Track.Title}：{ex.Message}"; }
+        }
+    }
+
     public async Task SeekAsync(long runId, double seconds)
     {
         Run run;

@@ -189,7 +189,7 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
         finally { operation.Release(); }
     }
 
-    public async Task RedrawLocalAsync(
+    public Task RedrawLocalAsync(
         Guid expectedCollection,
         ulong expectedObjectId,
         int expectedObjectIndex,
@@ -198,6 +198,25 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
         CancellationToken token)
     {
         PenumbraModFiles.ValidateGamePath(gamePath);
+        return RedrawLocalCoreAsync(expectedCollection, expectedObjectId, expectedObjectIndex, expectedAddress, gamePath, token);
+    }
+
+    public Task RedrawLocalOnlyAsync(
+        Guid expectedCollection,
+        ulong expectedObjectId,
+        int expectedObjectIndex,
+        nint expectedAddress,
+        CancellationToken token) =>
+        RedrawLocalCoreAsync(expectedCollection, expectedObjectId, expectedObjectIndex, expectedAddress, gamePath: null, token);
+
+    private async Task RedrawLocalCoreAsync(
+        Guid expectedCollection,
+        ulong expectedObjectId,
+        int expectedObjectIndex,
+        nint expectedAddress,
+        string? gamePath,
+        CancellationToken token)
+    {
         await operation.WaitAsync(token).ConfigureAwait(false);
         try
         {
@@ -214,10 +233,13 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
             {
                 var captured = GetContext(expectedCollection, expectedActor, publishing: true);
                 ipc.CheckRedrawEndpoints();
-                var files = captured.OpenFiles();
-                var resolved = ipc.Resolve(gamePath, captured.ObjectIndex);
-                if (!files.OwnsPath(resolved))
-                    throw new InvalidOperationException(I18n.T("penumbra.err_scd_unlinked_before"));
+                if (gamePath is not null)
+                {
+                    var files = captured.OpenFiles();
+                    var resolved = ipc.Resolve(gamePath, captured.ObjectIndex);
+                    if (!files.OwnsPath(resolved))
+                        throw new InvalidOperationException(I18n.T("penumbra.err_scd_unlinked_before"));
+                }
                 ipc.SubscribeRedrawn(OnRedrawn);
                 try
                 {
@@ -256,15 +278,21 @@ public sealed class PenumbraPublisher(IDalamudPluginInterface pluginInterface, I
             await OnFramework(() =>
             {
                 ValidateContext(context, publishing: true);
-                var files = context.OpenFiles();
-                if (!files.OwnsPath(ipc.Resolve(gamePath, context.ObjectIndex)))
-                    throw new InvalidOperationException(I18n.T("penumbra.err_scd_unlinked_after"));
+                if (gamePath is not null)
+                {
+                    var files = context.OpenFiles();
+                    if (!files.OwnsPath(ipc.Resolve(gamePath, context.ObjectIndex)))
+                        throw new InvalidOperationException(I18n.T("penumbra.err_scd_unlinked_after"));
+                }
                 return true;
             }, token).ConfigureAwait(false);
 
-            var activeFiles = context.OpenFiles();
-            if (activeFiles.Read(registered: true) is { } activeManifest)
-                activeFiles.PruneUnusedAssets(activeManifest);
+            if (gamePath is not null)
+            {
+                var activeFiles = context.OpenFiles();
+                if (activeFiles.Read(registered: true) is { } activeManifest)
+                    activeFiles.PruneUnusedAssets(activeManifest);
+            }
         }
         finally { operation.Release(); }
     }

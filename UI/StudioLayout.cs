@@ -19,7 +19,6 @@ internal sealed partial class StudioWindow
     ];
     private Page currentPage;
     private Page lastLibrary;
-    private Track? recentSelection;
     private PlaybackSnapshot state = null!;
     private bool morphRendering;
     private readonly float[] pageScrollY = new float[6];
@@ -32,7 +31,7 @@ internal sealed partial class StudioWindow
         var panelHeight = playerY - gap;
         var available = size.X - 4 * gap;
         var nav = MathF.Round(146 * G);
-        var queue = MathF.Round(Math.Clamp(available * .25f, 192 * G, 272 * G));
+        var queue = MathF.Round(Math.Clamp(available * .25f, 244 * G, 288 * G));
         var center = available - nav - queue;
         if (panelHeight <= 4f || center <= 4f) return;
 
@@ -65,9 +64,9 @@ internal sealed partial class StudioWindow
                 {
                     case Page.Local: DrawLibrary(); break;
                     case Page.Online:
-                        if (online.Draw(DrawOnlineRow, track =>
+                        if (online.Draw(DrawOnlineRow, selected, track =>
                         {
-                            if (track != null || selected?.Online != null) selected = track;
+                            selected = track;
                             actionTrack = null;
                         }, morphPreview) && !morphPreview)
                         {
@@ -106,7 +105,7 @@ internal sealed partial class StudioWindow
         var panelHeight = playerY - gap;
         var available = size.X - 4 * gap;
         var nav = MathF.Round(146 * G);
-        var queue = MathF.Round(Math.Clamp(available * .25f, 192 * G, 272 * G));
+        var queue = MathF.Round(Math.Clamp(available * .25f, 244 * G, 288 * G));
         var center = available - nav - queue;
         var centerMin = start + new Vector2(nav + 2 * gap, gap);
         var centerMax = centerMin + new Vector2(center, panelHeight);
@@ -268,7 +267,7 @@ internal sealed partial class StudioWindow
         if (IconButton("close_main", FontAwesomeIcon.Times, T("queue.close_tip")) && !morphRendering) IsOpen = false;
         ImGui.Separator();
         var hasDownload = download != null || !downloadStatus.IsEmpty;
-        var h = Math.Max(85 * G, ImGui.GetContentRegionAvail().Y - (hasDownload ? 218 : 158) * G);
+        var h = Math.Max(85 * G, ImGui.GetContentRegionAvail().Y - (hasDownload ? 222 : 162) * G);
         var rowHeight = MathF.Floor(51 * G);
         var spacing = ImGui.GetStyle().ItemSpacing.Y;
         var stride = rowHeight + spacing;
@@ -353,25 +352,22 @@ internal sealed partial class StudioWindow
     private void DrawQueueQuickPanel(float width)
     {
         var tab = config.QueueQuickTab == 1 ? 1 : 0;
-        var headerH = 24 * G;
+        var headerH = 28 * G;
         var openW = 22 * G;
         var headerGap = 4 * G;
+        var tabGap = 4 * G;
         var tabsW = MathF.Max(80 * G, width - openW - headerGap);
-        var tabW = tabsW * 0.5f;
+        var tabW = (tabsW - tabGap) * 0.5f;
         var origin = ImGui.GetCursorScreenPos();
         var dl = ImGui.GetWindowDrawList();
 
-        // Segmented switcher container: Actions | Lyrics
-        var segMax = origin + new Vector2(tabsW, headerH);
-        dl.AddRectFilled(origin, segMax, ImGui.GetColorU32(Card), 5 * G);
-        dl.AddRect(origin, segMax, ImGui.GetColorU32(Edge), 5 * G);
-
+        // Borderless horizontal nav-style buttons: Actions | Lyrics
         for (var i = 0; i < 2; i++)
         {
             var isAct = i == 0;
             var active = tab == i;
-            var pos = origin + new Vector2(i * tabW + 2 * G, 2 * G);
-            var size = new Vector2(MathF.Max(1f, tabW - 4 * G), headerH - 4 * G);
+            var pos = origin + new Vector2(i * (tabW + tabGap), 0);
+            var size = new Vector2(MathF.Max(1f, tabW), headerH);
             ImGui.SetCursorScreenPos(pos);
             if (ImGui.InvisibleButton($"##q_tab_{i}", size) && !morphRendering && !active)
             {
@@ -381,15 +377,15 @@ internal sealed partial class StudioWindow
             var hovered = !morphRendering && ImGui.IsItemHovered();
             if (active || hovered)
             {
-                var fill = active ? (hovered ? AccentHover : Accent) : Hover;
-                dl.AddRectFilled(pos, pos + size, ImGui.GetColorU32(fill), 4 * G);
+                var fill = !morphRendering && ImGui.IsItemActive() ? AccentActive : active ? (hovered ? AccentHover : Accent) : Hover;
+                dl.AddRectFilled(pos, pos + size, ImGui.GetColorU32(fill), CardRadius);
             }
             var color = active || hovered ? Ink : Muted;
             var icon = isAct ? FontAwesomeIcon.Running : FontAwesomeIcon.CommentDots;
             var text = T(isAct ? "nav.actions" : "nav.lyrics");
-            Icon(icon, pos + new Vector2(11 * G, size.Y * 0.5f), color);
-            MarqueeLabel(ImGui.GetID($"##q_tab_mq_{i}"), pos + new Vector2(21 * G, size.Y * 0.5f),
-                MathF.Max(0f, size.X - 24 * G), text, color, hovered, dragDt);
+            Icon(icon, pos + new Vector2(13.5f * G, size.Y * 0.5f), color);
+            MarqueeLabel(ImGui.GetID($"##q_tab_mq_{i}"), pos + new Vector2(25 * G, size.Y * 0.5f),
+                MathF.Max(0f, size.X - 29 * G), text, color, hovered, dragDt);
             Hint(text);
         }
 
@@ -401,7 +397,10 @@ internal sealed partial class StudioWindow
             currentPage = tab == 0 ? Page.Actions : Page.Lyrics;
         var openHovered = !morphRendering && ImGui.IsItemHovered();
         if (openHovered)
-            dl.AddRectFilled(openPos, openPos + openSize, ImGui.GetColorU32(Hover), 4 * G);
+        {
+            var openFill = !morphRendering && ImGui.IsItemActive() ? AccentActive : Hover;
+            dl.AddRectFilled(openPos, openPos + openSize, ImGui.GetColorU32(openFill), CardRadius);
+        }
         Icon(FontAwesomeIcon.ChevronRight, openPos + openSize * 0.5f, openHovered ? Highlight : Muted);
         Hint(T(tab == 0 ? "nav.actions" : "nav.lyrics"));
 
@@ -459,7 +458,11 @@ internal sealed partial class StudioWindow
         var validCollection = collection is { } choice && choice.Id != Guid.Empty;
         var assigned = validCollection && collection?.Id == config.CollectionId;
         var effectiveTrack = actionTrack ?? state.Current ?? selected;
-        var ready = assigned && effectiveTrack != null && HasTemplate() && publication == null && discovery == null && inspection == null;
+        var pulsarMode = state.Mode == PlaybackMode.Pulsar;
+        var pulsarHasWork = actionId > 0 || draftMods.Count > 0 || modLinker.TrackedCount > 0;
+        var ready = pulsarMode
+            ? assigned && pulsarHasWork && publication == null && discovery == null && inspection == null
+            : assigned && effectiveTrack != null && HasTemplate() && publication == null && discovery == null && inspection == null;
         var applyLbl = T("quick.apply");
         var applyW = ImGui.CalcTextSize(applyLbl).X + ImGui.GetStyle().FramePadding.X * 2;
         var infoW = MathF.Max(40 * G, width - applyW - spacing);
@@ -468,15 +471,18 @@ internal sealed partial class StudioWindow
         ImGui.InvisibleButton("##q_action_info_hit", new Vector2(infoW, fh));
         var infoHover = !morphRendering && ImGui.IsItemHovered();
         MarqueeLabel(ImGui.GetID("##q_action_info_mq"), infoPos + new Vector2(0, fh * 0.5f), infoW,
-            actionText, activeAnchored != null ? Highlight : (actionId > 0 ? Ink : Muted), infoHover, dragDt);
+            actionText, activeAnchored != null || (pulsarMode && modLinker.TrackedCount > 0) ? Highlight : (actionId > 0 ? Ink : Muted), infoHover, dragDt);
         var scdTip = scdPath.Trim();
         Hint(scdTip.Length > 0 ? $"{actionText}\n{scdTip}" : actionText);
         ImGui.SameLine(0, spacing);
         ImGui.BeginDisabled(!ready);
-        if (Primary($"{applyLbl}##q_apply_action", applyW) && !morphRendering && effectiveTrack != null)
-            EnableAnchoredAndTakeOver(effectiveTrack);
+        if (Primary($"{applyLbl}##q_apply_action", applyW) && !morphRendering)
+        {
+            if (pulsarMode) ApplyPresetInPulsarMode(effectiveTrack);
+            else if (effectiveTrack != null) EnableAnchoredAndTakeOver(effectiveTrack);
+        }
         ImGui.EndDisabled();
-        Hint(T(actionId > 0 ? "action.apply_desc_trigger" : "action.apply_desc_manual"));
+        Hint(T(pulsarMode ? "action.apply_desc_pulsar" : actionId > 0 ? "action.apply_desc_trigger" : "action.apply_desc_manual"));
 
         // Row 4: Single-line status
         var statusText = state.Error is { Length: > 0 } err ? err
@@ -739,12 +745,12 @@ internal sealed partial class StudioWindow
                 var yOffset = morphRendering ? 0f : localAnim.StepItem(track.Id, ListDragAnimation.TargetOffset(i - pageStart, fromInPage, insertSlot, stride), dragDt);
                 var isDragged = !morphRendering && draggingTrack && pressedTrack is { List: SongList.Local } d &&
                     string.Equals(d.Track.Id, track.Id, StringComparison.OrdinalIgnoreCase);
-                TrackRow(track, i + 1, track == localSelection, track == (music.Current?.Track ?? state.Current), () =>
+                TrackRow(track, i + 1, SameSelectedTrack(track, selected), track == (music.Current?.Track ?? state.Current), () =>
                 {
-                    localSelection = selected = track;
+                    selected = track;
                     actionTrack = null;
                 }, SongList.Local, yOffset: yOffset, isDragged: isDragged, hideDragged: active);
-                if (!morphRendering && revealSelection && localSelection == track)
+                if (!morphRendering && revealSelection && SameSelectedTrack(track, selected))
                 {
                     ImGui.SetScrollHereY(.5f);
                     revealSelection = false;
@@ -770,7 +776,6 @@ internal sealed partial class StudioWindow
         if (ImGui.Button($"{T("recent.cache_settings_btn")}##open_cache_cfg")) { showCache = true; currentPage = Page.Settings; }
         var recent = OrderedRecent();
         ImGui.TextWrapped(T("recent.summary", cache.Status, recent.Count, config.MusicCacheLimit));
-        if (!morphRendering && recentSelection != null && !recent.Any(c => c.Track == recentSelection)) recentSelection = null;
         var childFlags = morphRendering ? ImGuiWindowFlags.NoInputs | ImGuiWindowFlags.NoNav : ImGuiWindowFlags.None;
         if (ImGui.BeginChild("##recent_list", Vector2.Zero, false, childFlags))
         {
@@ -810,8 +815,8 @@ internal sealed partial class StudioWindow
                 var yOffset = morphRendering ? 0f : recentAnim.StepItem(track.LyricKey, ListDragAnimation.TargetOffset(i, from, insertSlot, stride), dragDt);
                 var isDragged = !morphRendering && draggingTrack && pressedTrack is { List: SongList.Recent } d &&
                     string.Equals(d.Track.LyricKey, track.LyricKey, StringComparison.OrdinalIgnoreCase);
-                TrackRow(track, i + 1, recentSelection == track, track.LyricKey == state.Current?.LyricKey,
-                    () => { selected = recentSelection = track; actionTrack = null; }, SongList.Recent,
+                TrackRow(track, i + 1, SameSelectedTrack(track, selected), track.LyricKey == state.Current?.LyricKey,
+                    () => { selected = track; actionTrack = null; }, SongList.Recent,
                     $"{words} · {track.Online?.Platform}", yOffset, isDragged, active);
             }
             if (!morphRendering)

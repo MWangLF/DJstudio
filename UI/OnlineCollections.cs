@@ -18,7 +18,6 @@ internal sealed partial class OnlineSearch
     private string address = "";
     private LocalizedText listStatus;
     private int listPage;
-    private int chosenRow = -1;
     private NeteaseCollection? collection;
     private CancellationTokenSource? listCancellation;
     private Task<(NeteaseCollection? Result, LocalizedText Error)>? listJob;
@@ -26,7 +25,7 @@ internal sealed partial class OnlineSearch
     private float listsScrollY;
     private float collectionScrollY;
 
-    private void DrawCollectionHeader(Action<Track?> select)
+    private void DrawCollectionHeader()
     {
         ImGui.SameLine();
         if (!showCollections)
@@ -35,9 +34,7 @@ internal sealed partial class OnlineSearch
             {
                 showCollections = true;
                 collection = null;
-                chosenRow = -1;
                 listStatus = "";
-                select(null);
             }
             Hint(T("collection.open_hint"));
         }
@@ -47,7 +44,6 @@ internal sealed partial class OnlineSearch
             {
                 CancelCollection();
                 showCollections = false;
-                select(selected);
             }
             if (showCollections)
             {
@@ -69,7 +65,6 @@ internal sealed partial class OnlineSearch
         if (result == null) return;
         collection = result;
         address = "";
-        chosenRow = -1;
         listPage = 0;
         resetListScroll = true;
         var saved = new SavedNeteaseList(result.Kind, result.Id, result.Name);
@@ -80,7 +75,7 @@ internal sealed partial class OnlineSearch
         save();
     }
 
-    private void DrawCollections(Action<Track, int, bool, Action> drawRow, Action<Track?> select, bool morphPreview)
+    private void DrawCollections(Action<Track, int, bool, Action> drawRow, Track? activeSelection, Action<Track> select, bool morphPreview)
     {
         ImGui.Separator();
         if (listJob != null)
@@ -91,7 +86,7 @@ internal sealed partial class OnlineSearch
             return;
         }
         if (collection == null) DrawCollectionLibrary(morphPreview);
-        else DrawCollectionTracks(collection, drawRow, select, morphPreview);
+        else DrawCollectionTracks(collection, drawRow, activeSelection, select, morphPreview);
     }
 
     private void DrawCollectionLibrary(bool morphPreview)
@@ -157,21 +152,24 @@ internal sealed partial class OnlineSearch
         ImGui.EndChild();
     }
 
-    private void DrawCollectionTracks(NeteaseCollection list, Action<Track, int, bool, Action> drawRow, Action<Track?> select, bool morphPreview)
+    private void DrawCollectionTracks(NeteaseCollection list, Action<Track, int, bool, Action> drawRow, Track? activeSelection, Action<Track> select, bool morphPreview)
     {
         if (ImGui.Button($"{T("collection.back_list")}##back_list"))
         {
             collection = null;
             listStatus = "";
-            select(null);
             return;
         }
         ImGui.SameLine();
         var quals = Qualities();
         if (Combo("##import_quality", ref qualityIndex, quals, MathF.Max(134 * G, ImGui.CalcTextSize(quals[^1]).X + 34 * G)))
         {
-            ChangeQuality(select);
-            if (chosenRow >= 0) select(CollectionTrack(list, chosenRow));
+            ChangeQuality(activeSelection, select);
+            if (activeSelection != null)
+            {
+                var idx = Array.FindIndex(list.Tracks, t => StudioWindow.SameSelectedTrack(t, activeSelection));
+                if (idx >= 0) select(CollectionTrack(list, idx));
+            }
         }
         ImGui.SameLine();
         if (ImGui.Button($"{T("collection.enqueue_all")}##enqueue_all"))
@@ -210,8 +208,7 @@ internal sealed partial class OnlineSearch
             for (int i = listPage * ListPageSize; i < end; i++)
             {
                 var track = CollectionTrack(list, i);
-                var row = i;
-                drawRow(track, i + 1, i == chosenRow, () => { chosenRow = row; select(track); });
+                drawRow(track, i + 1, StudioWindow.SameSelectedTrack(track, activeSelection), () => select(track));
             }
             if (!morphPreview) collectionScrollY = ImGui.GetScrollY();
         }

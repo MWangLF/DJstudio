@@ -66,11 +66,11 @@ public sealed class Plugin : IDalamudPlugin
         playback = new PlaybackQueue(audio.OpenAsync);
         playback.SetScdLoop(config.ScdLoop);
         if (config.PlaybackOrder is { } order && Enum.IsDefined(order)) playback.SetOrder(order);
-        pulsar = new PulsarSender(pluginInterface, clientState, playback);
         var publisher = new PenumbraPublisher(pluginInterface, framework, objects);
         modLinker = new PenumbraModLinker(pluginInterface, framework, log);
         var anchoredAction = new AnchoredAction(framework, clientState, objects, data, unlockState, targets);
         var actions = new ActionSoundCatalog(data);
+        pulsar = new PulsarSender(pluginInterface, clientState, objects, actions, playback);
         var previous = config.PublishedTrack;
         if (previous == null && config.PublishedSource is { Length: > 0 } path)
             previous = new Track(local.Id, path, Path.GetFileNameWithoutExtension(path), "");

@@ -1,9 +1,22 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using DJstudio.Core.Playback;
+using DJstudio.Core.Sources;
 
 internal static class PulsarTests
 {
+    private sealed class DummySession : IPlaybackSession
+    {
+        private readonly TaskCompletionSource done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Paused { get; private set; }
+        public int PauseCalls { get; private set; }
+        public Task Completion => done.Task;
+        public double? PositionSeconds => 0.5;
+        public double? DurationSeconds => 10;
+        public void SetPaused(bool paused) { Paused = paused; PauseCalls++; }
+        public void Dispose() => done.TrySetResult();
+    }
+
     public static async Task RunAsync(string temp)
     {
         var messages = new List<BroadcastData?>();
@@ -41,6 +54,27 @@ internal static class PulsarTests
         sender.Update(null);
         if (messages.Count != 3 || messages.Last() != null) throw new Exception("stop must clear exactly once");
         while (File.Exists(file.Path)) await Task.Delay(10, timeout.Token);
-        Console.WriteLine("PASS: Pulsar IPC file hashes, Ogg, cursor timestamps, seek and stop cleanup");
+
+        // Verify idempotent PlaybackQueue.SetPaused used by Pulsar action-binding auto-pause/resume.
+        DummySession? activeSession = null;
+        using var queue = new PlaybackQueue((_, _) =>
+        {
+            activeSession = new DummySession();
+            return Task.FromResult<IPlaybackSession>(activeSession);
+        });
+        queue.UsePlayer(pulsar: true);
+        queue.PlayNow(new Track("local", "song.ogg", "Song", ""));
+        while (queue.LocalPosition() == null) await Task.Delay(5, timeout.Token);
+        var runId = queue.Snapshot().RunId;
+        queue.SetPaused(true, runId);
+        queue.SetPaused(true, runId); // idempotent
+        if (activeSession is not { Paused: true, PauseCalls: 1 } || queue.Snapshot().State != PlaybackState.Paused)
+            throw new Exception("SetPaused(true) must pause once and stay idempotent");
+        queue.SetPaused(false, runId);
+        queue.SetPaused(false, runId); // idempotent
+        if (activeSession is not { Paused: false, PauseCalls: 2 } || queue.Snapshot().State != PlaybackState.Playing)
+            throw new Exception("SetPaused(false) must resume once and stay idempotent");
+
+        Console.WriteLine("PASS: Pulsar IPC file hashes, Ogg, cursor timestamps, seek, SetPaused and stop cleanup");
     }
 }

@@ -45,7 +45,6 @@ internal sealed partial class StudioWindow : Window, IDisposable
     private int scdCacheLimit;
     private readonly SourceEditor sourceEditor;
     private Track? actionTrack;
-    private Track? localSelection;
     private bool showSourceEditor;
     private ActionReplacement.PublishedMusic? savedPublication;
     private readonly CharacterMusic music;
@@ -133,10 +132,10 @@ internal sealed partial class StudioWindow : Window, IDisposable
         {
             online.Refresh();
             cover.Reset();
-            recentSelection = null;
             if (selected?.Online != null) selected = null;
             if (actionTrack?.Online != null) actionTrack = null;
             titles.Reload();
+            ResetLyricPreviewSelection();
             Save();
         });
         scdPath = config.ScdPath;
@@ -159,8 +158,8 @@ internal sealed partial class StudioWindow : Window, IDisposable
         Flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
         AllowClickthrough = AllowPinning = AllowBackgroundBlur = false;
         DisableFadeInFadeOut = true;
-        SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(848, 508), MaximumSize = new Vector2(float.MaxValue) };
-        Size = new Vector2(888, 570);
+        SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(960, 540), MaximumSize = new Vector2(float.MaxValue) };
+        Size = new Vector2(980, 570);
         SizeCondition = ImGuiCond.FirstUseEver;
         RebuildFolderChoices(config.MusicFolderView);
         ReloadLibrary();
@@ -620,7 +619,11 @@ internal sealed partial class StudioWindow : Window, IDisposable
                 if (config.TitleMode != Core.Lyrics.CaptionMode.Song)
                 {
                     ImGui.SameLine();
-                    if (ImGui.SmallButton($"{T("lyrics.reload_btn")}##reload_lyrics")) titles.Reload();
+                    if (ImGui.SmallButton($"{T("lyrics.reload_btn")}##reload_lyrics"))
+                    {
+                        titles.Reload();
+                        ResetLyricPreviewSelection();
+                    }
                 }
             }
         }
@@ -710,11 +713,17 @@ internal sealed partial class StudioWindow : Window, IDisposable
         page = 0;
         resetLibraryScroll = true;
         revealSelection = false;
-        if (localSelection != null && !tracks.Contains(localSelection))
-        {
-            if (selected == localSelection) selected = null;
-            localSelection = null;
-        }
+        if (selected is { Online: null } && !tracks.Any(t => SameSelectedTrack(t, selected)))
+            selected = null;
+    }
+
+    internal static bool SameSelectedTrack(Track? a, Track? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        return a.Online == null && b.Online == null
+            ? string.Equals(a.Id, b.Id, StringComparison.OrdinalIgnoreCase)
+            : a.Online != null && b.Online != null && string.Equals(a.LyricKey, b.LyricKey, StringComparison.Ordinal);
     }
 
     private bool Save()

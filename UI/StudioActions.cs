@@ -600,7 +600,11 @@ internal sealed partial class StudioWindow
 
     private void DrawActionFooter(bool assigned, Track? effectiveTrack, bool busy, bool scanning)
     {
-        var ready = assigned && effectiveTrack != null && HasTemplate() && !scanning && !busy;
+        var pulsarMode = state.Mode == PlaybackMode.Pulsar;
+        var pulsarHasWork = actionId > 0 || draftMods.Count > 0 || modLinker.TrackedCount > 0;
+        var ready = pulsarMode
+            ? assigned && pulsarHasWork && !scanning && !busy
+            : assigned && effectiveTrack != null && HasTemplate() && !scanning && !busy;
         var disableLbl = T("action.disable_btn");
         var cancelLbl = T("common.cancel");
         var spacing = ImGui.GetStyle().ItemSpacing.X;
@@ -608,22 +612,44 @@ internal sealed partial class StudioWindow
         var disableW = ImGui.CalcTextSize(disableLbl).X + framePadX + spacing;
         var cancelW = busy ? ImGui.CalcTextSize(cancelLbl).X + framePadX + spacing : 0f;
 
+        var applyKey = pulsarMode ? "action.apply_pulsar" : actionId > 0 ? "action.apply_trigger" : "action.apply_takeover";
+        var applyDescKey = pulsarMode ? "action.apply_desc_pulsar" : actionId > 0 ? "action.apply_desc_trigger" : "action.apply_desc_manual";
+        var bindLbl = T("pulsar.bind_action_short");
+        var bindW = pulsarMode ? ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.CalcTextSize(bindLbl).X + spacing : 0f;
+
         ImGui.BeginDisabled(!ready);
-        if (Primary($"{T(actionId > 0 ? "action.apply_trigger" : "action.apply_takeover")}##apply_action",
-            MathF.Max(120 * G, ImGui.GetContentRegionAvail().X - disableW - cancelW)) && effectiveTrack != null)
-            EnableAnchoredAndTakeOver(effectiveTrack);
+        if (Primary($"{T(applyKey)}##apply_action",
+            MathF.Max(120 * G, ImGui.GetContentRegionAvail().X - disableW - cancelW - bindW)))
+        {
+            if (pulsarMode) ApplyPresetInPulsarMode(effectiveTrack);
+            else if (effectiveTrack != null) EnableAnchoredAndTakeOver(effectiveTrack);
+        }
         ImGui.EndDisabled();
-        Hint(T(actionId > 0 ? "action.apply_desc_trigger" : "action.apply_desc_manual"));
+        Hint(T(applyDescKey));
+
+        if (pulsarMode)
+        {
+            ImGui.SameLine();
+            var bindAction = config.PulsarBindAction;
+            if (ImGui.Checkbox($"{bindLbl}##pulsar_bind_action_act", ref bindAction))
+            {
+                config.PulsarBindAction = bindAction;
+                Save();
+                pulsar.SetBoundAction(config.PulsarBindAction, actionId, emote);
+            }
+            Hint(T("pulsar.bind_action_hint"));
+        }
 
         ImGui.SameLine();
         ImGui.BeginDisabled(!assigned || busy);
         if (ImGui.Button($"{disableLbl}##disable_action"))
         {
-            DeactivateAnchoredMode(L("action.disabled_local"), clearLinkedMods: false);
+            if (!pulsarMode)
+                DeactivateAnchoredMode(L("action.disabled_local"), clearLinkedMods: false);
             var id = config.CollectionId;
             StartPublication(async token =>
             {
-                var restored = await modLinker.ClearAllTemporaryAsync(token).ConfigureAwait(false);
+                var restored = await modLinker.ClearAllTemporaryAsync(token, id).ConfigureAwait(false);
                 await penumbra.DisableAsync(id, token).ConfigureAwait(false);
                 return restored > 0 ? L("action.disabled_future_restored", restored) : L("action.disabled_future");
             }, L("action.disabling"));
@@ -817,6 +843,188 @@ internal sealed partial class StudioWindow
         ImGui.EndChild();
     }
 
+    private void ApplyPresetInPulsarMode(Track? effectiveTrack)
+    {
+        var validCollection = collection is { } choice && choice.Id != Guid.Empty && choice.Id == config.CollectionId;
+        if (!validCollection)
+        {
+            actionStatus = L("action.err_need_collection");
+            return;
+        }
+
+        var mods = ActionPresetStore.NormalizeAssociations(draftMods);
+        if (actionId <= 0 && mods.Count == 0 && modLinker.TrackedCount == 0)
+        {
+            actionStatus = L("action.need_valid_id");
+            return;
+        }
+
+        var collectionId = config.CollectionId;
+        var targetActionId = actionId;
+        var targetIsEmote = emote;
+        var displayName = ActionName();
+        var binding = new AnchoredBinding(targetActionId, targetIsEmote, "", 0, collectionId, null, displayName, null, mods);
+
+        config.ActionId = targetActionId;
+        config.Emote = targetIsEmote;
+        config.ActiveActionPresetId = activePresetId;
+        Save();
+
+        // Keep Pulsar mode active: use Pulsar to play the song without switching to Anchored mode.
+        var snapshot = playback.Snapshot();
+        var bindAction = config.PulsarBindAction;
+        Track? trackToPlay = null;
+        if (!snapshot.External)
+        {
+            if (actionTrack != null)
+            {
+                trackToPlay = actionTrack;
+                actionTrack = null;
+            }
+            else if (snapshot.Current == null && effectiveTrack != null)
+            {
+                trackToPlay = effectiveTrack;
+            }
+            if (!bindAction && trackToPlay != null)
+            {
+                playback.PlayNow(trackToPlay);
+                trackToPlay = null;
+            }
+        }
+        else
+        {
+            actionTrack = null;
+        }
+
+        pulsar.SetBoundAction(bindAction, targetActionId, targetIsEmote);
+        var transition = pulsar.BeginActionTransition();
+        StartPublication(async token =>
+        {
+            try
+            {
+                var actor = await anchoredAction.ValidateAndCaptureAsync(binding, token).ConfigureAwait(false);
+                // Guarantee DJstudio does not replace any .scd in Pulsar mode.
+                await penumbra.DisableAsync(collectionId, token).ConfigureAwait(false);
+                var report = await modLinker.ApplyTemporaryAsync(collectionId, mods, token).ConfigureAwait(false);
+                if (report.AppliedCount > 0 || report.RemovedCount > 0)
+                {
+                    await penumbra.RedrawLocalOnlyAsync(
+                        collectionId,
+                        actor.ObjectId,
+                        actor.ObjectIndex,
+                        actor.Address,
+                        token).ConfigureAwait(false);
+                }
+                if (targetActionId > 0)
+                    await anchoredAction.TriggerAsync(binding, actor, token).ConfigureAwait(false);
+
+                // In bind-action mode, start or resume Pulsar playback once the action is triggered.
+                if (bindAction && !snapshot.External)
+                {
+                    if (trackToPlay != null) playback.PlayNow(trackToPlay);
+                    else if (playback.Snapshot() is { State: PlaybackState.Paused } pausedSnap)
+                        playback.SetPaused(false, pausedSnap.RunId);
+                }
+
+                return targetActionId > 0
+                    ? L("action.applied_pulsar_action", displayName)
+                    : L("action.applied_pulsar_mods", report.AppliedCount);
+            }
+            finally
+            {
+                transition.Dispose();
+            }
+        }, L("action.applying_pulsar"));
+    }
+
+    private void TransitionAnchoredToPulsar(Guid prevCollection, Track? resumeTrack)
+    {
+        var targetCollection = collection is { } choice && choice.Id != Guid.Empty && choice.Id == config.CollectionId
+            ? choice.Id
+            : prevCollection;
+        var mods = ActionPresetStore.NormalizeAssociations(draftMods);
+        var targetActionId = actionId;
+        var targetIsEmote = emote;
+        var displayName = ActionName();
+        var bindAction = config.PulsarBindAction;
+        var isExternal = config.PulsarBeefweb;
+        var playIntent = playback.IntentVersion;
+
+        pulsar.SetBoundAction(bindAction, targetActionId, targetIsEmote);
+        if (targetCollection == Guid.Empty)
+        {
+            if (prevCollection != Guid.Empty || modLinker.TrackedCount > 0)
+                _ = modLinker.ClearAllTemporaryAsync(lifetime, prevCollection);
+            if (!isExternal && resumeTrack != null)
+                playback.TryPlayNow(resumeTrack, playIntent);
+            return;
+        }
+
+        var binding = new AnchoredBinding(targetActionId, targetIsEmote, "", 0, targetCollection, null, displayName, null, mods);
+        var transition = pulsar.BeginActionTransition();
+        publicationCancellation?.Cancel();
+        StartPublication(async token =>
+        {
+            try
+            {
+                // Disable DJstudio's self-managed SCD replacement first so Pulsar never plays replaced .scd audio.
+                if (prevCollection != Guid.Empty)
+                    await penumbra.DisableAsync(prevCollection, token).ConfigureAwait(false);
+                if (targetCollection != prevCollection)
+                    await penumbra.DisableAsync(targetCollection, token).ConfigureAwait(false);
+
+                var actor = await anchoredAction.ValidateAndCaptureAsync(binding, token).ConfigureAwait(false);
+                var appliedCount = 0;
+                if (mods.Count > 0)
+                {
+                    var report = await modLinker.ApplyTemporaryAsync(targetCollection, mods, token).ConfigureAwait(false);
+                    appliedCount = report.AppliedCount;
+                }
+                else
+                {
+                    await modLinker.ClearAllTemporaryAsync(token, prevCollection != Guid.Empty ? prevCollection : targetCollection).ConfigureAwait(false);
+                }
+
+                // Always redraw when leaving Anchored mode so the disabled SCD unloads cleanly before triggering & playing.
+                await penumbra.RedrawLocalOnlyAsync(
+                    targetCollection,
+                    actor.ObjectId,
+                    actor.ObjectIndex,
+                    actor.Address,
+                    token).ConfigureAwait(false);
+
+                if (targetActionId > 0)
+                    await anchoredAction.TriggerAsync(binding, actor, token).ConfigureAwait(false);
+
+                if (!isExternal)
+                {
+                    if (resumeTrack != null)
+                        playback.TryPlayNow(resumeTrack, playIntent);
+                    else if (playback.Snapshot() is { State: PlaybackState.Paused } pausedSnap)
+                        playback.SetPaused(false, pausedSnap.RunId);
+                }
+                else if (pulsar.External is { Playing: false, Duration: > 0 } ext && !pulsar.Busy)
+                {
+                    pulsar.Control("play", ext.Epoch);
+                }
+
+                return targetActionId > 0
+                    ? L("action.applied_pulsar_action", displayName)
+                    : L("action.applied_pulsar_mods", appliedCount);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (!bindAction && !isExternal && resumeTrack != null)
+                    playback.TryPlayNow(resumeTrack, playIntent);
+                throw;
+            }
+            finally
+            {
+                transition.Dispose();
+            }
+        }, L("action.applying_pulsar"));
+    }
+
     private void EnableAnchoredAndTakeOver(Track track)
     {
         if (!TryBuildBinding(out var binding, out var error))
@@ -875,9 +1083,40 @@ internal sealed partial class StudioWindow
             session,
             async token =>
             {
-                await modLinker.ClearAllTemporaryAsync(token).ConfigureAwait(false);
+                await modLinker.ClearAllTemporaryAsync(token, session.ActiveCollectionId).ConfigureAwait(false);
                 await penumbra.DisableAsync(session.ActiveCollectionId, token).ConfigureAwait(false);
             });
+    }
+
+    private void StopCurrentPlayback(PlaybackSnapshot snapshot)
+    {
+        var colId = collection?.Id is { } c && c != Guid.Empty ? c : config.CollectionId;
+        if (snapshot.External)
+        {
+            pulsar.Control("stop", pulsar.External?.Epoch ?? 0);
+            if (modLinker.TrackedCount > 0 || colId != Guid.Empty)
+            {
+                publicationCancellation?.Cancel();
+                _ = modLinker.ClearAllTemporaryAsync(lifetime, colId);
+            }
+            return;
+        }
+
+        if (snapshot.Current != null)
+        {
+            playback.Stop(snapshot.RunId);
+            if (snapshot.Mode != PlaybackMode.Anchored &&
+                (modLinker.TrackedCount > 0 || (snapshot.Mode == PlaybackMode.Pulsar && colId != Guid.Empty)))
+            {
+                publicationCancellation?.Cancel();
+                _ = modLinker.ClearAllTemporaryAsync(lifetime, colId);
+            }
+        }
+        else if (modLinker.TrackedCount > 0)
+        {
+            publicationCancellation?.Cancel();
+            _ = modLinker.ClearAllTemporaryAsync(lifetime, colId);
+        }
     }
 
     private Guid ResolveAnchoredCollectionForSync()
@@ -905,6 +1144,7 @@ internal sealed partial class StudioWindow
 
     private void SyncPendingAnchoredBinding()
     {
+        pulsar.SetBoundAction(config.PulsarBindAction, actionId, emote);
         if (activeAnchoredSession is not { } session) return;
         var colId = ResolveAnchoredCollectionForSync();
         if (colId == Guid.Empty || !HasTemplate()) return;
@@ -974,8 +1214,9 @@ internal sealed partial class StudioWindow
         activeAnchoredSession = null;
         pulsar.End();
         playback.DisableAnchored();
-        if (clearLinkedMods && (wasAnchored || modLinker.TrackedCount > 0))
-            _ = modLinker.ClearAllTemporaryAsync(lifetime);
+        var colId = collection?.Id is { } c && c != Guid.Empty ? c : config.CollectionId;
+        if (clearLinkedMods && (wasAnchored || modLinker.TrackedCount > 0 || colId != Guid.Empty))
+            _ = modLinker.ClearAllTemporaryAsync(lifetime, colId);
         queueStatus = message;
     }
 

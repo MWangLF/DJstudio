@@ -92,6 +92,14 @@ internal sealed partial class StudioWindow
             ImGui.InputTextWithHint($"{T("pulsar.password")}##bw_pass", T("pulsar.password_hint"), ref beefwebPassword, 256, ImGuiInputTextFlags.Password);
         }
         else ImGui.TextDisabled(T("pulsar.queue_note"));
+        var bindAction = config.PulsarBindAction;
+        if (ImGui.Checkbox($"{T("pulsar.bind_action")}##pulsar_bind_action_cfg", ref bindAction))
+        {
+            config.PulsarBindAction = bindAction;
+            Save();
+            pulsar.SetBoundAction(config.PulsarBindAction, actionId, emote);
+        }
+        Hint(T("pulsar.bind_action_hint"));
         ImGui.Separator();
         if (Primary($"{T(state.Mode == PlaybackMode.Pulsar ? "pulsar.apply_reconnect" : "pulsar.enable_btn")}##pulsar_start")) ImGui.OpenPopup("broadcast_confirm");
         DrawBroadcastConfirmation();
@@ -126,12 +134,32 @@ internal sealed partial class StudioWindow
         ImGui.BeginDisabled(!pulsar.Ready);
         if (Primary($"{T("pulsar.confirm_ok")}##ok_bc"))
         {
-            var wasAnchored = activeAnchored != null || playback.Snapshot().Mode == PlaybackMode.Anchored;
+            var prevSnapshot = playback.Snapshot();
+            var wasAnchored = activeAnchored != null || prevSnapshot.Mode == PlaybackMode.Anchored;
+            var prevCollection = activeAnchoredSession?.ActiveCollectionId ?? activeAnchored?.CollectionId ?? config.CollectionId;
+            var resumeTrack = prevSnapshot.Current;
             pulsar.Begin(config, beefwebPassword);
+            pulsar.SetBoundAction(config.PulsarBindAction, actionId, emote);
             activeAnchored = null;
             activeAnchoredSession = null;
-            if (wasAnchored || modLinker.TrackedCount > 0)
-                _ = modLinker.ClearAllTemporaryAsync(lifetime);
+            if (wasAnchored)
+            {
+                TransitionAnchoredToPulsar(prevCollection, resumeTrack);
+            }
+            else if (modLinker.TrackedCount > 0)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await modLinker.ClearAllTemporaryAsync(lifetime, prevCollection).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (!lifetime.IsCancellationRequested)
+                    {
+                        log.Warning(ex, "DJstudio failed to clean up temporary mods when entering Pulsar");
+                    }
+                }, lifetime);
+            }
             queueStatus = "";
             ImGui.CloseCurrentPopup();
         }

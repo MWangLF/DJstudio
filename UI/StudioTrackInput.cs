@@ -187,7 +187,7 @@ internal sealed partial class StudioWindow
             }
             var nextRun = menuRunId;
             menuEntries.Add(new(T("player.btn_next"), state.HasNext, false, null, () => playback.Next(nextRun)));
-            menuEntries.Add(new(T("player.btn_stop"), true, false, null, () => playback.Stop(nextRun)));
+            menuEntries.Add(new(T("player.btn_stop"), true, false, null, () => StopCurrentPlayback(state)));
             if (!pinnedInQueue)
                 menuEntries.Add(new(T("menu.enqueue"), true, false, null, () => playback.Enqueue(track)));
         }

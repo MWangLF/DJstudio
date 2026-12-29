@@ -331,6 +331,24 @@ internal static class LyricsTests
             Require(source.Lyrics?.At(1, 0).Line?.Text == "新词", "same path with force reloads updated file");
         }
 
+        // LyricSource treats online track variants with identical LyricKey + LyricId as the same recording.
+        var fetchCalls = 0;
+        using (var source = new LyricSource((t, ct) =>
+        {
+            Interlocked.Increment(ref fetchCalls);
+            return Task.FromResult<string?>("[00:01.00]在线歌词");
+        }))
+        {
+            var onlineTrack = new Track("gd", "42", "Song", "Artist", new OnlineSong("netease", 320, "42") { CoverUrl = "https://example.com/a.jpg" });
+            var storedTrack = onlineTrack.ForStorage(); // strips CoverUrl
+            source.Select(null, null, onlineTrack);
+            await Wait(source);
+            source.Select(null, null, storedTrack);
+            await Wait(source);
+            Require(fetchCalls == 1 && source.Lyrics?.At(1.5, 0).Line?.Text == "在线歌词",
+                "online lyric load ignores CoverUrl-only differences on same recording");
+        }
+
         // LyricStorage filename sanitization, saving, reading and scanning.
         Require(LyricStorage.SanitizeFileName("Song:A/B?.lrc") == "Song_A_B_", "sanitize strips .lrc and invalid chars");
         Require(LyricStorage.SanitizeFileName("CON") == "_CON" && LyricStorage.SanitizeFileName("NUL.txt") == "_NUL.txt",

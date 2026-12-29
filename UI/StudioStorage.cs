@@ -51,10 +51,10 @@ internal sealed partial class StudioWindow
 
     private void SelectImportedTrack(Track track)
     {
-        localSelection = selected = track;
+        selected = track;
         actionTrack = null;
         for (var i = 0; i < tracks.Count; i++)
-            if (tracks[i] == track)
+            if (SameSelectedTrack(tracks[i], track))
             {
                 page = i / PageSize;
                 revealSelection = true;
@@ -107,7 +107,6 @@ internal sealed partial class StudioWindow
             config.MusicCacheFolder = path;
             downloaded = null;
             downloadStatus = "";
-            recentSelection = null;
             RebuildFolderChoices(config.MusicFolderView);
             ApplyCacheSettings();
             ReloadLibrary();

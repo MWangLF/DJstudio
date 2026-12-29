@@ -22,9 +22,11 @@ internal sealed class HonorificTitles : IDisposable
     private readonly ICallGateSubscriber<int, object> clear;
     private readonly ICallGateSubscriber<object> ready;
     private readonly ICallGateSubscriber<object> disposing;
+    private sealed record LoadedLyricsSnapshot(string LyricKey, string? Binding, string? OnlineLyricId, TimedLyrics Lyrics, string Status);
     private readonly TemporaryTitle title;
     private readonly LyricSource lyrics;
     private readonly LiveLyricsTracker live = new();
+    private volatile LoadedLyricsSnapshot? loadedLyrics;
     private SongCaption? caption;
     private (Track Track, CaptionMode Mode)? current;
     private ulong actor;
@@ -82,6 +84,21 @@ internal sealed class HonorificTitles : IDisposable
         live.TryGetLive(effectivePath, out parsed);
     internal bool ConsumeLiveFileChanged(string? effectivePath, ref int seenVersion) =>
         live.ConsumeReloadNeeded(effectivePath, ref seenVersion);
+    internal bool TryGetLoadedLyrics(Track track, string? binding, out TimedLyrics? parsed, out string statusText)
+    {
+        if (loadedLyrics is { } snap &&
+            string.Equals(snap.LyricKey, track.LyricKey, StringComparison.Ordinal) &&
+            string.Equals(snap.Binding, binding, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(snap.OnlineLyricId, track.Online?.LyricId, StringComparison.Ordinal))
+        {
+            parsed = snap.Lyrics;
+            statusText = snap.Status;
+            return true;
+        }
+        parsed = null;
+        statusText = "";
+        return false;
+    }
 
     public void Update(IFramework framework)
     {
@@ -162,6 +179,10 @@ internal sealed class HonorificTitles : IDisposable
                 current = key;
             }
             lyrics.Poll();
+            if (config.TitleMode != CaptionMode.Song && lyrics.Lyrics is { } fetched)
+                loadedLyrics = new LoadedLyricsSnapshot(song.Track.LyricKey, binding, song.Track.Online?.LyricId, fetched, lyrics.Status);
+            else if (config.TitleMode == CaptionMode.Song || lyrics.Loading)
+                loadedLyrics = null;
             TimedLyrics? liveLyrics = null;
             var hasLive = config.TitleMode != CaptionMode.Song && live.TryGetLive(effectiveFile, out liveLyrics);
             IsLiveActive = hasLive;
@@ -194,6 +215,7 @@ internal sealed class HonorificTitles : IDisposable
         current = null;
         caption = null;
         Preview = null;
+        loadedLyrics = null;
         IsLiveActive = false;
         observedFile = null;
         observedWriteUtc = null;

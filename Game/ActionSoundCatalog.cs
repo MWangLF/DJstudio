@@ -236,6 +236,32 @@ internal sealed class ActionSoundCatalog(IDataManager data)
         return fallback;
     }
 
+    public ushort[] FindTimelineIds(uint rowId, bool emote)
+    {
+        var ids = new HashSet<ushort>();
+        if (emote)
+        {
+            if (data.GetExcelSheet<Emote>().TryGetRow(rowId, out var row))
+            {
+                foreach (var timeline in row.ActionTimeline)
+                {
+                    if (timeline.RowId is > 0 and <= ushort.MaxValue)
+                        ids.Add((ushort)timeline.RowId);
+                }
+            }
+        }
+        else if (data.GetExcelSheet<ActionRow>().TryGetRow(rowId, out var row))
+        {
+            if (row.AnimationEnd.RowId is > 0 and <= ushort.MaxValue)
+                ids.Add((ushort)row.AnimationEnd.RowId);
+            if (row.AnimationStart.ValueNullable?.Name.RowId is > 0 and <= ushort.MaxValue)
+                ids.Add((ushort)row.AnimationStart.ValueNullable.Value.Name.RowId);
+            if (row.ActionTimelineHit.RowId is > 0 and <= ushort.MaxValue)
+                ids.Add((ushort)row.ActionTimelineHit.RowId);
+        }
+        return [.. ids];
+    }
+
     private async Task<(TimelineReferences Refs, bool IsModded)> ReadTimelineResourceAsync(
         string path, Penumbra.PenumbraPublisher? publisher, CancellationToken token)
     {

@@ -84,6 +84,8 @@ internal sealed class PenumbraIpc(IDalamudPluginInterface pluginInterface)
         modList.HasFunction && availableSettings.HasFunction && currentSettings.HasFunction &&
         setTemporarySettings.HasFunction && removeTemporarySettings.HasFunction;
 
+    public bool HasRemoveAllTemporarySettings => removeAllTemporarySettings.HasFunction;
+
     public void CheckModLinkEndpoints()
     {
         if (!HasModLinkEndpoints)

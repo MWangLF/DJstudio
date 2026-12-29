@@ -67,6 +67,7 @@ internal sealed partial class StudioWindow
     {
         cache.SetManualLyrics(config.LyricFiles.Keys);
         titles.Reload();
+        ResetLyricPreviewSelection();
         Save();
     }
 }

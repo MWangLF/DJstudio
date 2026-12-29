@@ -251,7 +251,7 @@ internal sealed partial class StudioWindow
             }
         }
 
-        var fallback = snap?.Current ?? selected;
+        var fallback = snap?.External == true ? null : snap?.Current ?? selected;
         return new(
             fallback,
             fallback != null ? SongName(fallback) : T("common.not_playing"),

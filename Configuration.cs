@@ -28,6 +28,7 @@ public sealed class Configuration : IPluginConfiguration
     public int QueueQuickTab { get; set; }
     public Core.Playback.PlayOrder? PlaybackOrder { get; set; }
     public bool PulsarBeefweb { get; set; }
+    public bool PulsarBindAction { get; set; }
     public int BeefwebPort { get; set; } = 8880;
     public string BeefwebUser { get; set; } = "";
     public bool BeefwebSse { get; set; } = true;

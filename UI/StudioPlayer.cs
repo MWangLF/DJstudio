@@ -138,7 +138,7 @@ internal sealed partial class StudioWindow
     private void BeginMiniMorph()
     {
         var display = ImGui.GetIO().DisplaySize;
-        var mainRect = lastMainRect ?? RectF.CenteredAt(display * 0.5f, new Vector2(888, 570) * G, Vector2.Zero, display);
+        var mainRect = lastMainRect ?? RectF.CenteredAt(display * 0.5f, new Vector2(980, 570) * G, Vector2.Zero, display);
         var targetMini = lastMiniRect ?? WindowModeTransition.DefaultMiniRect(mainRect, new Vector2(440, 82) * G, display);
         if (lastMiniRect == null) pendingMiniPos = targetMini.Min;
         DisableWindowSounds = true;
@@ -158,7 +158,7 @@ internal sealed partial class StudioWindow
         }
         CancelFloatingOverlays();
         var display = ImGui.GetIO().DisplaySize;
-        var mainSize = new Vector2(888, 570) * G;
+        var mainSize = new Vector2(980, 570) * G;
         var miniSize = new Vector2(440, 82) * G;
         var miniRect = lastMiniRect ?? (modeTransition.Active ? modeTransition.MiniRect
             : lastMainRect is { } knownMain ? WindowModeTransition.DefaultMiniRect(knownMain, miniSize, display)
@@ -233,7 +233,7 @@ internal sealed partial class StudioWindow
         var external = snapshot.External ? pulsar.External : null;
         var game = sending || localPos != null || snapshot.Interrupted ? null : music.Current;
         var active = game != null ? game.Value.Track : snapshot.Current;
-        var preview = !sending && game == null && snapshot.Current == null && currentPage == Page.Local ? localSelection : null;
+        var preview = !snapshot.External && game == null && snapshot.Current == null ? selected : null;
         var title = external is { Title.Length: > 0 } ? external.Title : game?.Title ??
             (active != null ? SongName(active) : preview != null ? SongName(preview) : T("common.not_playing"));
         var mode = PlaybackModes()[(int)snapshot.Mode];
@@ -255,7 +255,7 @@ internal sealed partial class StudioWindow
         var pauseEnabled = external != null ? !pulsar.Busy && external.Duration > 0 : snapshot.CanPause;
         var hasNext = snapshot.HasNext;
         var nextEnabled = external != null ? !pulsar.Busy : hasNext;
-        var stopEnabled = external != null ? !pulsar.Busy : snapshot.Current != null;
+        var stopEnabled = external != null ? !pulsar.Busy : snapshot.Current != null || modLinker.TrackedCount > 0;
 
         var pos = game != null ? game.Value.Position : external?.Position ?? localPos?.Seconds;
         var total = game != null ? game.Value.Timing?.Duration : external?.Duration ?? localPos?.Duration;
@@ -411,7 +411,7 @@ internal sealed partial class StudioWindow
         var external = snapshot.External ? pulsar.External : null;
         var game = sending || local != null || snapshot.Interrupted ? null : music.Current;
         var active = game != null ? game.Value.Track : snapshot.Current;
-        var preview = !sending && game == null && snapshot.Current == null && currentPage == Page.Local ? localSelection : null;
+        var preview = !snapshot.External && game == null && snapshot.Current == null ? selected : null;
         var title = external is { Title.Length: > 0 } ? external.Title : game?.Title ??
             (active != null ? SongName(active) : preview != null ? SongName(preview) : T("common.not_playing"));
         var mode = PlaybackModes()[(int)snapshot.Mode];
@@ -516,10 +516,9 @@ internal sealed partial class StudioWindow
         }
         ImGui.SetCursorScreenPos(start + new Vector2(next + 43 * G, mid - 17 * G));
         if (IconButton("stop_play", FontAwesomeIcon.Stop, anchored ? T("player.btn_stop_anchored") : external != null ? T("player.btn_stop_fb") : T("player.btn_stop"), 34,
-            enabled: external != null ? !pulsar.Busy : snapshot.Current != null, round: true))
+            enabled: external != null ? !pulsar.Busy : snapshot.Current != null || modLinker.TrackedCount > 0, round: true))
         {
-            if (external != null) pulsar.Control("stop", external.Epoch);
-            else playback.Stop(snapshot.RunId);
+            StopCurrentPlayback(snapshot);
         }
         if (mini)
         {

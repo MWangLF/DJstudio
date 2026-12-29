@@ -20,12 +20,16 @@ internal sealed partial class StudioWindow
 
     private LyricSource? previewLyrics;
     private Track? previewLyricsTrack;
+    private string? previewLyricsBinding;
     private string? previewLyricsEffectiveFile;
     private string? previewObservedFile;
     private DateTime? previewObservedWriteUtc;
     private int previewSeenFileVersion;
+    private int previewSeenCacheLyricsVersion;
     private long nextPreviewFileCheck;
     private bool previewLyricsUsingLive;
+    private bool previewWasPlaying;
+    private bool previewHadLyrics;
 
     private IFontHandle? lyricLargeFont;
     private IDalamudTextureWrap? softGlowTex;
@@ -177,6 +181,27 @@ internal sealed partial class StudioWindow
         lyricAssetsInitialized = false;
     }
 
+    private void ResetLyricPreviewSelection()
+    {
+        previewLyricsTrack = null;
+        previewLyricsBinding = null;
+        previewLyricsEffectiveFile = null;
+        previewObservedFile = null;
+        previewObservedWriteUtc = null;
+        previewLyricsUsingLive = false;
+        previewWasPlaying = false;
+        previewHadLyrics = false;
+        previewLyrics?.Select(null, null);
+    }
+
+    private static bool SameLyricTrack(Track? a, Track? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        return string.Equals(a.LyricKey, b.LyricKey, StringComparison.Ordinal) &&
+               string.Equals(a.Online?.LyricId, b.Online?.LyricId, StringComparison.Ordinal);
+    }
+
     private void PollLyricPreview(float dt)
     {
         if (previewLyrics == null) return;
@@ -202,14 +227,10 @@ internal sealed partial class StudioWindow
         if (track == null)
         {
             if (previewLyricsTrack != null)
-            {
-                previewLyricsTrack = null;
-                previewLyricsEffectiveFile = null;
-                previewObservedFile = null;
-                previewObservedWriteUtc = null;
-                previewLyrics.Select(null, null);
-            }
+                ResetLyricPreviewSelection();
             previewLyricsUsingLive = false;
+            previewWasPlaying = false;
+            previewHadLyrics = false;
         }
         else
         {
@@ -228,16 +249,47 @@ internal sealed partial class StudioWindow
                 forceReload = HasPreviewExternalFileChanged(effectiveFile);
             }
 
-            if (track != previewLyricsTrack || forceReload)
+            var sameTrack = SameLyricTrack(track, previewLyricsTrack);
+            var bindingChanged = !string.Equals(previewLyricsBinding, binding, StringComparison.OrdinalIgnoreCase);
+
+            var cacheVersion = cache.LyricsVersion;
+            var cacheUpdated = cacheVersion != previewSeenCacheLyricsVersion;
+            if (cacheUpdated) previewSeenCacheLyricsVersion = cacheVersion;
+
+            var startedPlaying = ctx.Playing && !previewWasPlaying;
+            previewWasPlaying = ctx.Playing;
+
+            // If an early online lyric request failed/missed before playback or cache fetch finished,
+            // automatically retry once the cache saves lyrics or playback actually starts.
+            if (!forceReload && sameTrack && !bindingChanged && track.Online != null && binding == null &&
+                previewLyrics.Lyrics == null && !previewLyrics.Loading && (cacheUpdated || startedPlaying))
+            {
+                forceReload = true;
+            }
+
+            if (!sameTrack || bindingChanged || forceReload)
             {
                 previewLyricsTrack = track;
+                previewLyricsBinding = binding;
                 previewLyrics.Select(null, binding, track, force: forceReload);
                 RecordPreviewObservedWrite(effectiveFile);
-                lyricScrollInitialized = false;
-                lyricPreviewLastActiveLine = -1;
-                lyricRowFocus.Clear();
+                if (!sameTrack || bindingChanged)
+                {
+                    lyricScrollInitialized = false;
+                    lyricPreviewLastActiveLine = -1;
+                    lyricRowFocus.Clear();
+                    previewHadLyrics = false;
+                }
             }
             previewLyrics.Poll();
+
+            var hasLyricsNow = GetActivePreviewLyrics(out _) is { Lines.Count: > 0 };
+            if (hasLyricsNow && !previewHadLyrics)
+            {
+                lyricScrollInitialized = false;
+                lyricPreviewLastActiveLine = -1;
+            }
+            previewHadLyrics = hasLyricsNow;
         }
 
         if (!IsOpen) return;
@@ -298,8 +350,20 @@ internal sealed partial class StudioWindow
             return live;
         }
         previewLyricsUsingLive = false;
+        if (previewLyrics?.Lyrics is { } loaded)
+        {
+            statusLabel = previewLyrics.Status;
+            return loaded;
+        }
+        if (previewLyricsTrack != null &&
+            titles.TryGetLoadedLyrics(previewLyricsTrack, previewLyricsBinding, out var shared, out var sharedStatus) &&
+            shared != null)
+        {
+            statusLabel = sharedStatus;
+            return shared;
+        }
         statusLabel = previewLyrics?.Status ?? "";
-        return previewLyrics?.Lyrics;
+        return null;
     }
 
     internal string GetTimelineLyricCaption(string fallbackStatus)

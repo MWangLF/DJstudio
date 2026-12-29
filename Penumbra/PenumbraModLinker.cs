@@ -193,14 +193,14 @@ internal sealed class PenumbraModLinker(IDalamudPluginInterface pluginInterface,
         finally { gate.Release(); }
     }
 
-    public async Task<int> ClearAllTemporaryAsync(CancellationToken token)
+    public async Task<int> ClearAllTemporaryAsync(CancellationToken token, Guid fallbackCollection = default)
     {
-        if (disposed || TrackedCount == 0) return 0;
+        if (disposed || (TrackedCount == 0 && fallbackCollection == Guid.Empty)) return 0;
         await gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             if (disposed) return 0;
-            return await OnFramework(() => disposed ? 0 : ClearTrackedCore(), token).ConfigureAwait(false);
+            return await OnFramework(() => disposed ? 0 : ClearTrackedCore(fallbackCollection), token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -229,18 +229,25 @@ internal sealed class PenumbraModLinker(IDalamudPluginInterface pluginInterface,
         // and blocking on gate from the framework thread would deadlock with RunOnFrameworkThread.
     }
 
-    private int ClearTrackedCore()
+    private int ClearTrackedCore(Guid fallbackCollection = default)
     {
         List<(Guid CollectionId, string ModDirectory)> snapshot;
+        HashSet<Guid> collections;
         lock (appliedByCollection)
         {
             snapshot = [];
+            collections = [];
             foreach (var (col, dirs) in appliedByCollection)
+            {
+                if (col != Guid.Empty) collections.Add(col);
                 foreach (var dir in dirs)
                     snapshot.Add((col, dir));
+            }
             appliedByCollection.Clear();
         }
-        if (snapshot.Count == 0 || !ipc.HasModLinkEndpoints) return 0;
+        if (fallbackCollection != Guid.Empty)
+            collections.Add(fallbackCollection);
+        if ((snapshot.Count == 0 && collections.Count == 0) || !ipc.HasModLinkEndpoints) return 0;
 
         var removed = 0;
         foreach (var (col, dir) in snapshot)
@@ -253,6 +260,21 @@ internal sealed class PenumbraModLinker(IDalamudPluginInterface pluginInterface,
             catch
             {
                 // Best-effort cleanup during disable/dispose.
+            }
+        }
+        if (ipc.HasRemoveAllTemporarySettings)
+        {
+            foreach (var col in collections)
+            {
+                try
+                {
+                    if (ipc.TryRemoveAllTemporarySettings(col, LockKey) == 0 && removed == 0)
+                        removed++;
+                }
+                catch
+                {
+                    // Best-effort sweep for any remaining DJstudio-locked temporary settings.
+                }
             }
         }
         return removed;

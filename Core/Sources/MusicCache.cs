@@ -42,8 +42,10 @@ public sealed class MusicCache : IDisposable
     private volatile Session? current;
     private volatile CachedSong[] recent = [];
     private volatile string statusKey = "cache.disabled";
+    private int lyricsVersion;
     public IReadOnlyList<CachedSong> Recent => recent;
     public string Status => I18n.T(statusKey);
+    public int LyricsVersion => Volatile.Read(ref lyricsVersion);
     public const int MaximumSongs = 100;
     private volatile HashSet<string> manual = new(StringComparer.OrdinalIgnoreCase);
 
@@ -435,6 +437,7 @@ public sealed class MusicCache : IDisposable
                     }
                     CheckRoot(session);
                     await SaveAsync(session, key, active with { Lyrics = lyrics }, session.Token).ConfigureAwait(false);
+                    Interlocked.Increment(ref lyricsVersion);
                     Update(session, statusKey);
                 }
             }

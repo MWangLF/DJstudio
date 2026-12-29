@@ -27,7 +27,6 @@ internal sealed partial class OnlineSearch : IDisposable
     private string submitted = "";
     private int page = 1;
     private LocalizedText status;
-    private Track? selected;
     private SearchPage? results;
     private bool resetScroll;
     private float resultsScrollY;
@@ -66,7 +65,7 @@ internal sealed partial class OnlineSearch : IDisposable
         namesLang = CurrentLanguage;
     }
 
-    public bool Draw(Action<Track, int, bool, Action> drawRow, Action<Track?> select, bool morphPreview = false)
+    public bool Draw(Action<Track, int, bool, Action> drawRow, Track? activeSelection, Action<Track> select, bool morphPreview = false)
     {
         if (namesLang != CurrentLanguage) RefreshLocalizedNames();
         if (!morphPreview && pending is { IsCompleted: true } task)
@@ -77,16 +76,16 @@ internal sealed partial class OnlineSearch : IDisposable
             cancellation = null;
         }
 
-        DrawCollectionHeader(select);
+        DrawCollectionHeader();
         if (showCollections)
         {
-            DrawCollections(drawRow, select, morphPreview);
+            DrawCollections(drawRow, activeSelection, select, morphPreview);
             return false;
         }
-        var manage = DrawFilters(select);
-        DrawQuery(select);
+        var manage = DrawFilters(activeSelection, select);
+        DrawQuery();
         if (results is { } data)
-            DrawPagination(data, select);
+            DrawPagination(data);
 
         var childFlags = morphPreview ? ImGuiWindowFlags.NoInputs | ImGuiWindowFlags.NoNav : ImGuiWindowFlags.None;
         if (ImGui.BeginChild("##onlineResults", Vector2.Zero, false, childFlags))
@@ -107,7 +106,7 @@ internal sealed partial class OnlineSearch : IDisposable
                 for (var i = 0; i < results.Tracks.Count; i++)
                 {
                     var song = results.Tracks[i];
-                    drawRow(song, i + 1, selected == song, () => select(selected = song));
+                    drawRow(song, i + 1, StudioWindow.SameSelectedTrack(song, activeSelection), () => select(song));
                 }
             }
             if (!morphPreview) resultsScrollY = ImGui.GetScrollY();
@@ -116,7 +115,7 @@ internal sealed partial class OnlineSearch : IDisposable
         return !morphPreview && manage;
     }
 
-    private bool DrawFilters(Action<Track?> select)
+    private bool DrawFilters(Track? activeSelection, Action<Track> select)
     {
         var platformNames = PlatformNames();
         var qualities = Qualities();
@@ -148,15 +147,12 @@ internal sealed partial class OnlineSearch : IDisposable
             }
         }
         if (!split) ImGui.SameLine();
-        if (StudioStyle.Combo("##quality", ref qualityIndex, qualities, MathF.Max(1f, ImGui.GetContentRegionAvail().X - manageWidth - gap))) ChangeQuality(select);
+        if (StudioStyle.Combo("##quality", ref qualityIndex, qualities, MathF.Max(1f, ImGui.GetContentRegionAvail().X - manageWidth - gap))) ChangeQuality(activeSelection, select);
         StudioStyle.Hint(T("online.quality_hint"));
         ImGui.SameLine();
         var manage = ImGui.Button($"{manageLbl}##manage_sources");
         if (changed)
-        {
             Reset();
-            select(null);
-        }
         ImGui.PushTextWrapPos();
         if (option.Id == OnlineSource.BuiltInId)
         {
@@ -182,7 +178,7 @@ internal sealed partial class OnlineSearch : IDisposable
         return manage;
     }
 
-    private void ChangeQuality(Action<Track?> select)
+    private void ChangeQuality(Track? activeSelection, Action<Track> select)
     {
         config.OnlineBitrate = Bitrates[qualityIndex];
         save();
@@ -190,21 +186,20 @@ internal sealed partial class OnlineSearch : IDisposable
         if (pending != null || (!option.GdCompatible && option.SearchUrl.Contains("{br}")))
         {
             Reset();
-            if (!showCollections) select(null);
         }
         else if (results != null)
         {
             Track Requality(Track t) => t with { Online = t.Online! with { Bitrate = Bitrates[qualityIndex] } };
             results = results with { Tracks = results.Tracks.Select(Requality).ToArray() };
-            if (selected != null)
+            if (!showCollections && activeSelection != null)
             {
-                selected = Requality(selected);
-                if (!showCollections) select(selected);
+                var updated = results.Tracks.FirstOrDefault(t => StudioWindow.SameSelectedTrack(t, activeSelection));
+                if (updated != null) select(updated);
             }
         }
     }
 
-    private void DrawQuery(Action<Track?> select)
+    private void DrawQuery()
     {
         var searching = pending != null;
         var searchLbl = T("common.search");
@@ -219,10 +214,7 @@ internal sealed partial class OnlineSearch : IDisposable
         ImGui.SameLine();
         ImGui.BeginDisabled(empty);
         if ((StudioStyle.Primary($"{searchLbl}##online_search_btn") || enter) && !empty)
-        {
-            select(null);
             Start(query.Trim(), 1);
-        }
         ImGui.EndDisabled();
         if (!searching) return;
         ImGui.SameLine();
@@ -233,7 +225,7 @@ internal sealed partial class OnlineSearch : IDisposable
         }
     }
 
-    private void DrawPagination(SearchPage data, Action<Track?> select)
+    private void DrawPagination(SearchPage data)
     {
         ImGui.BeginDisabled(page == 1);
         var previous = ImGui.SmallButton($"{T("common.prev_page")}##online_prev");
@@ -251,7 +243,6 @@ internal sealed partial class OnlineSearch : IDisposable
         ImGui.EndDisabled();
         if (previous || next)
         {
-            select(null);
             Start(submitted, page + (previous ? -1 : 1));
         }
         else
@@ -297,7 +288,6 @@ internal sealed partial class OnlineSearch : IDisposable
         pending = null;
         results = null;
         resetScroll = true;
-        selected = null;
         status = "";
     }
 

@@ -20,7 +20,7 @@ public sealed class LyricSource(Func<Track, CancellationToken, Task<string?>>? f
     {
         var remote = binding == null && track?.Online != null ? track : null;
         var next = binding ?? (remote == null ? Path.ChangeExtension(track?.Id ?? audio, ".lrc") : null);
-        if (!force && remote == online && string.Equals(next, path, StringComparison.OrdinalIgnoreCase))
+        if (!force && SameRemote(remote, online) && string.Equals(next, path, StringComparison.OrdinalIgnoreCase))
             return;
         Dispose();
         if (next == null && remote == null)
@@ -93,6 +93,14 @@ public sealed class LyricSource(Func<Track, CancellationToken, Task<string?>>? f
         statusKey = null;
         statusArg = null;
         Lyrics = null;
+    }
+
+    private static bool SameRemote(Track? a, Track? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        return string.Equals(a.LyricKey, b.LyricKey, StringComparison.Ordinal) &&
+               string.Equals(a.Online?.LyricId, b.Online?.LyricId, StringComparison.Ordinal);
     }
 
     private static async Task CancelAsync(CancellationTokenSource source)
